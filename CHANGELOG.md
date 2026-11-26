@@ -1,0 +1,93 @@
+# Changelog
+
+Versions follow the Greasy Fork release history. Small changes bump `+0.01`, new features bump `+0.1`.
+
+## 0.3.6 – Non-USPSA matches: Time Plus, Steel Challenge, Hit Factor (2026-11-12)
+
+- Fixed: Time Plus style matches (3-gun, 2-gun, night shoots, falling steel). Stage views have no `Final`, only `Time`; `What if` said there was no data and the heat map / trend showed 0%. The first `Time` column (time incl. penalties) is now the Stage result.
+- Added: `What if` for Steel Challenge (SCSA). Change a Stage time and see the new total and rank (lower total wins).
+- Fixed: Steel Challenge shooters entered in several Divisions were merged into one. Division is now part of the shooter key, and duplicate names show their Division (e.g. `Name · RFPO`).
+- Fixed: Steel Challenge member numbers are read from the `USPSA#` column.
+- Fixed: the match type badge showed the club name too; it now shows only the type.
+- Changed: Stage cache bumped to `stage4` (rows now store Division); Stage data reloads once.
+
+## 0.3.5 – What if (2026-11-12)
+
+- Added: `What if` tab on results pages. Pick a shooter and a Stage, change points and time (or Final for Time Plus / IDPA), and see the new match rank, match %, match points and Stage rank instantly. Several Stages can be edited at once; edited Stages are marked `*`. `Clear edits` resets.
+- HF matches are re-scored the real way: Stg Pts = HF / best HF × Stage max. If your new HF beats the Stage winner, everyone's points on that Stage are re-scaled.
+- Time Plus / IDPA: total = sum of Stage Final, lower wins.
+- Ranks are within the current filter; pick a Division to see your Division rank. A note appears if recomputed points differ from the official ones (e.g. DQ).
+- Changed: Stage cache bumped to `stage3` (rows now store `Stg Pts`); Stage data reloads once.
+
+## 0.3.4 – Registration page: same Division | Class tags as the squadding page (2026-10-09)
+
+- Changed: on your registration page, names now show the colored `Division | Class` tag (e.g. `CO | C`) instead of the site's plain `Name - Division / Class` text. The original text is kept in the page (hidden), so nothing is lost.
+- Tags dim along with names when a highlight is on, same as the squadding page.
+
+## 0.3.3 – Squad tools on your registration page (2026-10-09)
+
+- Added: the squad panel now also runs on your registration page (`practiscore.com/<match>/shooter/<id>`), where you pick your own squad. Same tools as the squadding page: summary, Division / Class chips with highlighting, squad suggestions, Friends, `Only squads with open slots`, watch (👁), and Division / Class mix bars.
+- The squad you are in (the green box on that page) is marked `★ you` and counts as a friend.
+- Squads are grouped by their section (e.g. match day vs. set-up day). The group name shows in the table, and suggestions are ranked within each group.
+- No name tags on this page: it already prints `Name - Division / Class`.
+- The script never selects a squad or clicks anything on the page.
+- Changed: watched squads and the highlight are now stored per match, so they are shared between the squadding page and your registration page for the same match. Watches set on 0.3.1 / 0.3.2 need to be set again.
+- Changed: `@match` adds `*/shooter/*`. Tampermonkey will ask you to confirm this update. `@description` updated.
+- Note: unlike the squadding page, the registration page does not refresh itself, so a watch alert only appears when you reload it.
+
+## 0.3.2 – Squadding: Division | Class tags back on names, matrix removed (2026-10-09)
+
+- Added back: a small `Division | Class` tag right after every name (e.g. `CO | C`), colored by Division, so you can read it without hovering. Tags dim along with names when a highlight is on.
+- Removed: the Division × Class matrix. Division and Class chips (with counts) still do the highlighting.
+- The Squads table now uses the full panel width.
+- `@description` updated.
+
+## 0.3.1 – Squadding: friends, squad suggestions, open-slot watch, start Stage carry-over (2026-10-09)
+
+- Changed: `I am` on the squadding page is replaced by `Friends`, a comma-separated list of names (include yourself). Friends get an outline on the page; their squads get a blue border and a ★ in the table. Saved in the browser.
+- Added: with a Division / Class picked, a focus line shows how many shooters you compete with in this match.
+- Added: squad suggestions. With a Division / Class picked, the top 3 squads with open slots are marked `#1`–`#3` (green, also `Pick #n` under the squad header). Score = same-Division shooters, then Class fit. Toggle `similar class` (within one class level) or `stronger shooters`. Friends add a small bonus.
+- Added: `Only squads with open slots`. Dims full squads on the page and hides them from the table.
+- Added: watch (👁) a full squad. When a slot opens, the tab title starts with `● Open slot:` and the panel shows a green alert. Works while the tab stays open (the site refreshes the page every minute).
+- Added: start Stage carry-over. If your squad's name contains the start Stage (e.g. `Squad 3 - Start Stage 5`), it is remembered using `I am` from the results pages. On that match's results page, `Start Stage` is preset and labelled `(from squadding)`. Picking a Stage by hand overrides it; `Reset` goes back to it.
+- Changed: in the squads table, click the squad name (not the whole row) to jump to it, so the 👁 button can sit in the row.
+
+## 0.3.0 – New: squadding page analysis (2026-10-09)
+
+- Added: runs on match squadding pages (`practiscore.com/<match>/squadding`) and reads each shooter's Division and Class from the name tooltip.
+- Panel above the squads: shooter count, open slots, squad count.
+- Division and Class chips with counts. Click to highlight those shooters; everyone else is dimmed. Division and Class can be combined.
+- Division × Class matrix with totals. Click a cell to highlight that combination.
+- Squads table: filled / capacity, Division mix bar, Class mix bar, match count when a highlight is on. Click a row to jump to that squad.
+- Summary line under each squad header (e.g. `9/12 · LO 5 · CO 4`).
+- "I am" is shared with the results pages. Your name gets an outline; your squad gets a border and a ★ in the table.
+- The highlight survives the page's automatic one-minute refresh.
+- Hide details / Show details collapses the panel. Reset clears the highlight.
+- Changed: `@match` now includes `*/squadding`. `@description` updated. The results module exits early on non-results pages.
+
+## 0.2.20 – One Reset for everything (2026-10-05)
+
+- Removed: the old Reset button (it only reset the % range).
+- Added: a new Reset button next to Hide charts. One click resets the % range, Division / Class / Category filters, Start Stage, the trend pick and the Top 40 / Show all toggle.
+- Kept: I am, the Data bars / Hide empty cols checkboxes and the charts on/off state.
+- Resetting Division / Class goes through the site's own dropdown, so the panel rebuilds after the page reloads the results.
+
+## 0.2.19 – Trend: compare yourself against a group you are not in (2026-10-05)
+
+- Added: when the current filter does not include you, Personal trend gets a "me (not in current filter)" option first, selected by default.
+- Solid line: your Stage % as if you were in that group (your HF ÷ the group's best HF; Final for Time Plus). Dashed line: group average, same baseline.
+- Your rows are loaded from the unfiltered Stage pages in hidden iframes (3 at a time, cached per tab), with progress shown.
+- Chart axis extends past 100 if you beat the group's best.
+- Changed: Stage cache key bumped to `stage2` (rows now store final). The old cache is ignored.
+- Known limit: the Stage heat map has no row for you yet.
+- Changed: all on-page text is English. Chinese text removed from the source. No behaviour change.
+
+## 0.2.17 (2026-10-05)
+
+- Start Stage setting.
+
+## 0.2.15 (2026-10-05)
+
+## 0.2.14 (2026-10-05)
+
+- First release on Greasy Fork.

@@ -1,0 +1,54 @@
+# PractiScore Plus
+
+A userscript that makes [PractiScore](https://practiscore.com) result and squadding pages easier to read.
+
+It runs in your browser on top of the pages you already open. It reads only what is on the page and makes no third-party requests.
+
+## Install
+
+1. Install a userscript manager such as [Tampermonkey](https://www.tampermonkey.net/).
+2. Open [PractiScore Plus on Greasy Fork](https://greasyfork.org/en/scripts/598787-practiscore-plus) and click **Install this script**.
+
+Updates arrive through Greasy Fork automatically.
+
+You can also install `practiscore-plus.user.js` from this repository by opening its raw file with Tampermonkey enabled.
+
+## Features
+
+### Results pages
+
+- **Data bars** in the `%` columns, so you can compare shooters at a glance.
+- **Hide empty columns** that the match does not use.
+- **Highlight yourself** by name or member number (`I am`).
+- **Match type detection**: USPSA, IDPA, IPSC, Steel Challenge (SCSA) and Time Plus (3-gun, night shoots, falling steel).
+- **Division and Class chips** to filter quickly.
+- **% range slider** to show only shooters inside a % band.
+- **Rank + hits** chart with each shooter's hit distribution.
+- **Stage heat map** across all Stages.
+- **Personal trend** of your Stage % through the match.
+- **What if**: change points and time on any Stage and see your new match rank, match %, match points and Stage rank right away.
+- **One Reset** button for every view setting.
+
+### Squadding page and your registration page
+
+- **Division | Class tag** after every shooter's name.
+- **Counts** of shooters, open slots and squads, plus Division and Class mix bars for each squad.
+- **Highlighting** by Division and / or Class.
+- **Squad suggestions**: the top 3 squads with open slots for your Division and Class.
+- **Friends** list: friends and their squads are marked.
+- **Open-slot watch**: watch a full squad and get an alert in the tab title when a slot opens.
+- **Start Stage carry-over** from the squadding page to the results page.
+
+The script never registers, squads or clicks anything for you.
+
+## Privacy
+
+Everything runs locally in your browser. Settings are kept in `localStorage` and `sessionStorage` on practiscore.com. No data leaves the page.
+
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md).
+
+## License
+
+[GPL-3.0-or-later](LICENSE). You may use, change and share this script, but any version you distribute must stay open source under the same license.
