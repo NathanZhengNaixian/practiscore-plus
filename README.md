@@ -2,7 +2,7 @@
 
 A userscript that makes [PractiScore](https://practiscore.com) result and squadding pages easier to read.
 
-It runs in your browser on top of the pages you already open. It reads only what is on the page and makes no third-party requests.
+It runs in your browser on top of the pages you already open. It makes no third-party requests.
 
 ## Install
 
@@ -29,6 +29,10 @@ You can also install `practiscore-plus.user.js` from this repository by opening 
 - **What if**: change points and time on any Stage and see your new Overall, Division and Class rank right away.
 - **One Reset** button for every view setting.
 
+### Dashboard
+
+- **Your Division, Class and squad** next to every upcoming event, so several entries in one match are easy to tell apart.
+
 ### Squadding page and your registration page
 
 - **Division | Class tag** after every shooter's name.
@@ -43,7 +47,7 @@ The script never registers, squads or clicks anything for you.
 
 ## Privacy
 
-Everything runs locally in your browser. Settings are kept in `localStorage` and `sessionStorage` on practiscore.com. No data leaves the page.
+Everything runs locally in your browser. Settings are kept in `localStorage` and `sessionStorage` on practiscore.com. On the Dashboard, the script reads your own registration pages on practiscore.com to find your Division; nothing from them is stored. No data is sent anywhere.
 
 ## Changelog
 

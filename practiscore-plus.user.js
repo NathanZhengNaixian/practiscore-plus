@@ -2,14 +2,16 @@
 // @name         PractiScore Plus
 // @namespace    https://github.com/naixian/ps-plus
 // @license      GPL-3.0-or-later
-// @version      0.4.0
-// @description  Makes PractiScore result and squadding pages easier to read. Results: data bars, highlight yourself, match type detection, Division and Class chips, % range slider, rank chart with hits, instant Stage heat map, personal Stage trend and What if. Squadding and your registration page: Division and Class of every shooter, squad suggestions, friends and open-slot watch. No third-party requests.
+// @version      0.4.1
+// @description  Makes PractiScore result and squadding pages easier to read. Results: data bars, highlight yourself, match type detection, Division and Class chips, % range slider, rank chart with hits, instant Stage heat map, personal Stage trend and What if. Squadding and your registration page: Division and Class of every shooter, squad suggestions, friends and open-slot watch. Dashboard: your Division and squad next to every upcoming event. No third-party requests.
 // @match        https://practiscore.com/results/*
 // @match        https://www.practiscore.com/results/*
 // @match        https://practiscore.com/*/squadding
 // @match        https://www.practiscore.com/*/squadding
 // @match        https://practiscore.com/*/shooter/*
 // @match        https://www.practiscore.com/*/shooter/*
+// @match        https://practiscore.com/dashboard*
+// @match        https://www.practiscore.com/dashboard*
 // @run-at       document-idle
 // @noframes
 // @grant        none
@@ -2101,10 +2103,98 @@ function squadModule() {
   }
 }
 
+// ---------- Dashboard: your Division, Class and squad next to every upcoming event ----------
+// Several entries in one match look the same in the list, so read each registration page (your own,
+// same site, read-only) and show what you entered. Those pages hold personal data: only the Division,
+// Class and squad are used, and nothing is stored.
+function dashboardModule() {
+  const isEntry = (a) => a.origin === location.origin && /^\/[^/]+\/shooter\/[^/]+\/?$/.test(a.pathname);
+  const table = [...document.querySelectorAll('.panel')]
+    .filter((p) => { const h = p.querySelector('.panel-heading'); return h && /^\s*Upcoming Events/i.test(h.textContent); })
+    .map((p) => p.querySelector('table')).find(Boolean);
+  const links = table ? [...table.querySelectorAll('td a[href]')].filter(isEntry) : [];
+  if (!links.length) return;
+
+  const style = document.createElement('style');
+  style.textContent = '.psp-ev-tag,.psp-ev-squad{position:relative}.psp-ev-tag{display:inline-block;margin-left:8px;padding:0 6px;border-radius:3px;font:600 11px/18px -apple-system,"Segoe UI",Roboto,sans-serif;color:#fff;vertical-align:1px;white-space:nowrap}' +
+    '.psp-ev-tag .c{margin-left:5px;padding-left:5px;border-left:1px solid rgba(255,255,255,.5)}' +
+    '.psp-ev-squad{margin-left:8px;font-size:12px;color:#4b5563;white-space:nowrap}';
+  document.head.appendChild(style);
+
+  const squash = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+  // "Squad Sunday 11:30 11" reads better as "Sunday 11:30 · Squad 11"; other names stay as they are
+  const squadText = (s) => s.replace(/^Squad\s+(.*\d{1,2}:\d{2}(?:\s*[ap]\.?m\.?)?)\s+(\d+)$/i, '$1 · Squad $2');
+  async function readEntry(url) {
+    const res = await fetch(url, { credentials: 'same-origin', signal: AbortSignal.timeout(15000) });
+    if (!res.ok) return null;
+    const doc = new DOMParser().parseFromString(await res.text(), 'text/html'); // inert: runs no scripts, loads no images
+    const field = (name) => {
+      const dt = [...doc.querySelectorAll('dt')].find((x) => squash(x.textContent).replace(/:$/, '').toLowerCase() === name);
+      const dd = dt && dt.nextElementSibling;
+      return dd && dd.localName === 'dd' ? squash(dd.textContent) : '';
+    };
+    const choice = doc.querySelector('label.radio input[name="squad"]');
+    const own = doc.querySelector('.alert-success > label.radio');
+    if (own) own.querySelectorAll('.help-block, .saved, .squadList').forEach((n) => n.remove());
+    return { div: field('division'), cls: field('class'), squad: own ? squadText(squash(own.textContent)) : choice ? 'No squad yet' : '' };
+  }
+
+  const shown = []; // [link, tag, squad text]
+  const colors = new Map(); // same Division, same color
+  function show(link, { div, cls, squad }) {
+    let tag = null;
+    let text = null;
+    if (div || cls) {
+      if (!colors.has(div)) colors.set(div, DIV_COLORS[colors.size % DIV_COLORS.length]);
+      tag = document.createElement('span');
+      tag.className = 'psp-ev-tag notranslate';
+      tag.setAttribute('translate', 'no');
+      tag.style.background = colors.get(div);
+      tag.innerHTML = [div && esc(div), cls && (div ? `<span class="c">${esc(cls)}</span>` : esc(cls))].filter(Boolean).join('');
+    }
+    if (squad) {
+      text = document.createElement('span');
+      text.className = 'psp-ev-squad';
+      text.textContent = squad;
+    }
+    link.after(...[tag, text].filter(Boolean));
+    shown.push([link, tag, text]);
+  }
+
+  // Tags and squads line up in two columns, in the middle of the space after the names. They are only
+  // shifted (position: relative), so the site's column widths stay as they are. Where the cell is too
+  // narrow for that, they just follow the name.
+  const GAP = 8; // also the padding of the site's cells
+  function align() {
+    const all = shown.flatMap(([, tag, text]) => [tag, text]).filter(Boolean);
+    all.forEach((el) => { el.style.left = ''; });
+    const box = new Map(shown.flat().filter(Boolean).map((el) => [el, el.getBoundingClientRect()]));
+    const widest = (i) => Math.max(0, ...shown.map((row) => (row[i] ? box.get(row[i]).width : 0)));
+    const from = Math.max(...shown.map(([a]) => box.get(a).right));
+    const to = Math.min(...shown.map(([a]) => a.closest('td').getBoundingClientRect().right)) - GAP;
+    const tagWidth = widest(1);
+    const free = to - from - (tagWidth + GAP + widest(2));
+    if (free < 2 * GAP) return;
+    const start = from + free / 2;
+    shown.forEach(([, tag, text]) => {
+      if (tag) tag.style.left = `${start - box.get(tag).left}px`;
+      if (text) text.style.left = `${start + tagWidth + GAP - box.get(text).left}px`;
+    });
+  }
+
+  Promise.all(links.map((a) => readEntry(a.href).catch(() => null))).then((entries) => { // one failed page does not stop the others
+    entries.forEach((entry, i) => { if (entry) show(links[i], entry); });
+    if (!shown.length) return;
+    align();
+    window.addEventListener('resize', debounce(align, 100));
+  });
+}
+
 // ---------- Entry: one script, one module per kind of page ----------
 if (window.top === window.self && !window.__psPlus) {
   window.__psPlus = true;
   if (/^\/results\//i.test(location.pathname)) resultsModule();
+  else if (/^\/dashboard(\/home)?\/?$/i.test(location.pathname)) dashboardModule();
   else if (/^\/[^/]+\/(squadding|shooter\/[^/]+)\/?$/i.test(location.pathname)) squadModule();
 }
 

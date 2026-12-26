@@ -2,6 +2,12 @@
 
 Versions follow the Greasy Fork release history. Small changes bump `+0.01`, new features bump `+0.1`.
 
+## 0.4.1 – Dashboard: your Division and squad next to every upcoming event (2026-12-26)
+
+- Added: on your Dashboard, every row under `Upcoming Events` shows the Division, Class and squad you registered with, e.g. `Production | B  Sunday 11:30 · Squad 11`. They sit in the middle of the row and line up in columns. Several entries in the same match can now be told apart without opening them.
+- How it works: the script reads your own registration pages on practiscore.com in the background, read-only. Only the Division, Class and squad are used, and nothing is stored or sent.
+- Changed: `@match` adds `/dashboard*`. Tampermonkey will ask you to confirm this update.
+
 ## 0.4.0 – Rebuilt from the ground up (2026-12-26)
 
 Same features and layout, new engine.
