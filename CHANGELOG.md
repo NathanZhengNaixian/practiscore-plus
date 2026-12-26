@@ -2,6 +2,25 @@
 
 Versions follow the Greasy Fork release history. Small changes bump `+0.01`, new features bump `+0.1`.
 
+## 0.4.2 – What your mistakes cost, match story, saved results, calendar (2026-12-26)
+
+**Results pages, `Personal trend`**
+
+- Added: what the mistakes cost, e.g. `4 misses + 4 no-shoots cost 68.8 match pts: without them 18th, not 22nd. C and D hits cost 42.1.` The whole match is scored again with every miss an A, no penalties and the same times. Time Plus and IDPA show the seconds.
+- Added: your place after every Stage, under the chart, in the order your squad shot, and the Stages that cost or won the most places. Everybody is compared on the same Stages; the last number is the official place.
+
+**Dashboard**
+
+- Added: your own result on every row of `Recent Events`, e.g. `Carry Optics | C  22 of 28 · 53.3%`. PractiScore results cannot be read in the background, so a match is saved when you open it.
+- Added: `My results` below that list: Division % over time, all saved matches, `Export CSV`, `Backup` / `Restore`, `Delete all`, and a switch to stop saving. If you register under another name too, put it in `Also me`.
+- Added: calendar. The 📅 on an upcoming event opens Google Calendar with the match, Division, squad and time filled in. `Calendar file (.ics)` downloads all entries at once for Apple Calendar, Outlook or an import. Weekday and AM / PM come from the squad name and the match hours. A squad time counts as two hours. Export again after a squad change.
+
+**Privacy**
+
+- Only results under the name of your PractiScore account (or `Also me`) are saved, never anybody else's. They stay in this browser.
+- Your registration pages are still not stored. Their private address is not in the calendar entry.
+- Nothing is sent anywhere, unless you click 📅 yourself: that opens Google Calendar with that one event.
+
 ## 0.4.1 – Dashboard: your Division and squad next to every upcoming event (2026-12-26)
 
 - Added: on your Dashboard, every row under `Upcoming Events` shows the Division, Class and squad you registered with, e.g. `Production | B  Sunday 11:30 · Squad 11`. They sit in the middle of the row and line up in columns. Several entries in the same match can now be told apart without opening them.

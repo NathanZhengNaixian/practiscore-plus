@@ -25,13 +25,15 @@ You can also install `practiscore-plus.user.js` from this repository by opening 
 - **% range slider** to show only shooters inside a % band.
 - **Rank + hits** chart with each shooter's hit distribution.
 - **Stage heat map** across all Stages, in the order your squad shot them. Opens instantly.
-- **Personal trend** of your Stage % through the match.
+- **Personal trend** of your Stage % through the match, your place after every Stage, and what misses, penalties and C / D hits cost you.
 - **What if**: change points and time on any Stage and see your new Overall, Division and Class rank right away.
 - **One Reset** button for every view setting.
 
 ### Dashboard
 
 - **Your Division, Class and squad** next to every upcoming event, so several entries in one match are easy to tell apart.
+- **Your result on every recent match**, saved in your browser when you open the match, with a season chart, CSV export and backup.
+- **Calendar**: one click adds a squad time to Google Calendar, or download all entries as an `.ics` file.
 
 ### Squadding page and your registration page
 
@@ -47,7 +49,7 @@ The script never registers, squads or clicks anything for you.
 
 ## Privacy
 
-Everything runs locally in your browser. Settings are kept in `localStorage` and `sessionStorage` on practiscore.com. On the Dashboard, the script reads your own registration pages on practiscore.com to find your Division; nothing from them is stored. No data is sent anywhere.
+Everything runs locally in your browser. Settings are kept in `localStorage` and `sessionStorage` on practiscore.com. On the Dashboard, the script reads your own registration pages on practiscore.com to find your Division; nothing from them is stored. Your own results are saved only in your browser; you can export, delete or switch this off under `My results`. No data is sent anywhere, except when you click 📅, which opens Google Calendar with that event.
 
 ## Changelog
 

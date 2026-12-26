@@ -2,8 +2,8 @@
 // @name         PractiScore Plus
 // @namespace    https://github.com/naixian/ps-plus
 // @license      GPL-3.0-or-later
-// @version      0.4.1
-// @description  Makes PractiScore result and squadding pages easier to read. Results: data bars, highlight yourself, match type detection, Division and Class chips, % range slider, rank chart with hits, instant Stage heat map, personal Stage trend and What if. Squadding and your registration page: Division and Class of every shooter, squad suggestions, friends and open-slot watch. Dashboard: your Division and squad next to every upcoming event. No third-party requests.
+// @version      0.4.2
+// @description  Makes PractiScore result and squadding pages easier to read. Results: data bars, match type detection, Division and Class chips, % range slider, rank chart, instant Stage heat map, personal trend, what your mistakes cost and What if. Squadding and registration: Division and Class of every shooter, squad suggestions, friends, open-slot watch. Dashboard: your Division, squad, results and calendar. No third-party requests.
 // @match        https://practiscore.com/results/*
 // @match        https://www.practiscore.com/results/*
 // @match        https://practiscore.com/*/squadding
@@ -223,7 +223,7 @@ function readLevel(list, shooters, lower, stage) {
     if (!s) return;
     const d = r.details || {};
     const hits = {
-      A: toNum(d.A), C: toNum(d.C), D: toNum(d.D), M: toNum(d.M), NS: toNum(d.NS), NPM: toNum(d.NPM), Proc: toNum(d.P != null ? d.P : d.Proc),
+      A: toNum(d.A), B: toNum(d.B), C: toNum(d.C), D: toNum(d.D), M: toNum(d.M), NS: toNum(d.NS), NPM: toNum(d.NPM), Proc: toNum(d.P != null ? d.P : d.Proc),
     };
     const resAll = toNum(r.resultCombined != null ? r.resultCombined : r.result);
     const resDiv = toNum(r.result != null ? r.result : r.resultCombined);
@@ -240,7 +240,7 @@ function readLevel(list, shooters, lower, stage) {
       rankAll: s.dq ? null : toNum(r.rankCombined) || null,
       hf,
       time,
-      pts: rawPoints(s, hits, toNum(d.B), hf, time),
+      pts: rawPoints(s, hits, hf, time),
       hits,
       extra: penaltyText(d),
       shot,
@@ -251,7 +251,7 @@ function readLevel(list, shooters, lower, stage) {
     if (s.dq && !out.has(s.id)) {
       out.set(s.id, {
         id: s.id, pctDiv: 0, pctAll: 0, resDiv: 0, resAll: 0, rankDiv: null, rankAll: null, hf: 0, time: 0, pts: 0,
-        hits: { A: 0, C: 0, D: 0, M: 0, NS: 0, NPM: 0, Proc: 0 }, extra: '', shot: false,
+        hits: { A: 0, B: 0, C: 0, D: 0, M: 0, NS: 0, NPM: 0, Proc: 0 }, extra: '', shot: false,
       });
     }
   });
@@ -264,11 +264,14 @@ function penaltyText(d) {
     .slice(0, 4).map((k) => `${k} ${d[k]}`).join(' · ');
 }
 
-function rawPoints(s, h, b, hf, time) {
-  if (hf > 0 && time > 0) return Math.round(hf * time); // also right when extra penalties apply
+// Value of every hit, before penalties
+function hitPoints(s, h) {
   const major = s.pf === 'MAJOR';
-  const p = 5 * h.A + (major ? 4 : 3) * (h.C + b) + (major ? 2 : 1) * h.D - 10 * (h.M + h.NS + h.Proc);
-  return Math.max(0, p);
+  return 5 * h.A + (major ? 4 : 3) * (h.B + h.C) + (major ? 2 : 1) * h.D;
+}
+function rawPoints(s, h, hf, time) {
+  if (hf > 0 && time > 0) return Math.round(hf * time); // also right when extra penalties apply
+  return Math.max(0, hitPoints(s, h) - 10 * (h.M + h.NS + h.Proc));
 }
 
 // Derive % only where the site did not give one
@@ -524,6 +527,234 @@ function whatIf(model, id, edits, scope) {
   };
 }
 
+// ---------- What the mistakes cost ----------
+// Scores the match again without them: every miss an A, no no-shoots, no procedurals, same times.
+// Points and place come from whatIf(), all Stages at once (adding up places per Stage would be wrong).
+// Returns null when the hits do not explain the official points (other penalties, odd scoring).
+function mistakeCost(model, id, scope) {
+  const mode = whatIfMode(model);
+  const s = model.shooters.get(id);
+  if (!mode || !s) return null;
+  const rows = model.stages.map((st) => [st.level, model.rows[st.level].get(id)]).filter(([, r]) => r && r.shot);
+  const clean = {}; // no misses, no-shoots, procedurals; or no added time
+  if (mode === 'time') {
+    if (!/^(timeplus|idpa)$/.test(model.type)) return null;
+    let seconds = 0;
+    for (const [level, r] of rows) {
+      if (!(r.time > 0)) return null;
+      const added = r.resAll - r.time;
+      if (added > 0.005) { clean[level] = { final: r.time }; seconds += added; }
+    }
+    const m = model.rows[0].get(id);
+    if (!m || !(m.time > 0) || Math.abs(m.resAll - m.time - seconds) > 0.05) return null; // the Stages must explain the match
+    const w = whatIf(model, id, clean, scope);
+    return w && { mode, seconds, before: w.before, after: w.after };
+  }
+  const allA = {}; // C and D count as A, mistakes stay
+  const count = { M: 0, NS: 0, Proc: 0 };
+  for (const [level, r] of rows) {
+    const h = r.hits;
+    const wrong = h.M + h.NS + h.Proc;
+    const net = hitPoints(s, h) - 10 * wrong;
+    if (Math.abs(Math.max(0, net) - r.pts) > 1.01 || !(r.time > 0)) return null;
+    const perfect = 5 * (h.A + h.B + h.C + h.D);
+    if (wrong) clean[level] = { pts: hitPoints(s, h) + 5 * h.M, time: r.time };
+    if (perfect > hitPoints(s, h)) allA[level] = { pts: Math.max(0, perfect - 10 * wrong), time: r.time };
+    Object.keys(count).forEach((k) => { count[k] += h[k]; });
+  }
+  const w = whatIf(model, id, clean, scope);
+  const c = whatIf(model, id, allA, scope);
+  return w && { mode, count, points: w.after.total - w.before.total, hits: c.after.total - c.before.total, before: w.before, after: w.after };
+}
+
+// ---------- Match story ----------
+// Place after every Stage, in the given order, with everybody compared on the same Stages.
+// null = this shooter has no result there (time sports: from there on).
+function rankStory(model, id, scope, stages) {
+  const div = (scope && scope.div) || '';
+  const me = model.shooters.get(id);
+  if (!me || me.dq || (div && me.div !== div)) return stages.map(() => null);
+  const people = [...model.rows[0].keys()].filter((x) => { const s = model.shooters.get(x); return !s.dq && (x === id || inScope(s, scope)); });
+  const total = new Map(people.map((x) => [x, 0]));
+  const places = stages.map((st) => {
+    people.forEach((x) => {
+      const r = model.rows[st.level].get(x);
+      total.set(x, total.get(x) + (r && r.shot ? resOf(r, div) : model.lower ? Infinity : 0));
+    });
+    const mine = total.get(id);
+    const r = model.rows[st.level].get(id);
+    if (!Number.isFinite(mine) || !r || !r.shot) return null;
+    return 1 + people.filter((x) => (model.lower ? total.get(x) < mine - 1e-6 : total.get(x) > mine + 1e-6)).length;
+  });
+  return places;
+}
+
+// ---------- My results: your own results, saved in this browser ----------
+// Results pages cannot be read in the background, so a match is saved when you open it.
+// Only entries under the name of your PractiScore account are saved (the Dashboard tells us that name);
+// "I am" is not used, because it may hold a friend's name. Nobody else's result is ever stored.
+const personKey = (name) => String(name || '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean).sort().join(' '); // any word order
+const ACCOUNT = 'account'; // name of the signed-in PractiScore account
+const historyKey = () => 'history:' + personKey(store.get(ACCOUNT, '')); // one list per account
+// { on, also: other names you register with, matches: { match id: { name, date, type, entries: [...] } } }
+function loadHistory() {
+  const h = store.get(historyKey(), null);
+  const ok = h && typeof h === 'object' && h.matches && typeof h.matches === 'object' && !Array.isArray(h.matches);
+  return ok ? { on: h.on !== false, also: String(h.also || ''), matches: h.matches } : { on: true, also: '', matches: {} };
+}
+const saveHistory = (h) => store.set(historyKey(), h);
+const resultsId = (path) => ((String(path).match(/^\/results\/(?:[^/]+\/)?([0-9a-f]{8}-[0-9a-f-]{27})/i) || [])[1] || '').toLowerCase();
+
+// Your entries in one match; several when you shot several Divisions
+function myEntries(model, names, members) {
+  const keys = new Set(names.map(personKey).filter((k) => k.includes(' '))); // first and last name, so no guessing
+  const group = (list, s, div) => list.filter((x) => !x.dq && (!div || x.div === s.div)).length;
+  const people = [...model.rows[0].keys()].map((id) => model.shooters.get(id));
+  return people.filter((s) => keys.has(personKey(s.name)) || (s.mem && members.has(s.mem.toLowerCase())))
+    .map((s) => {
+      const r = model.rows[0].get(s.id);
+      const sum = { A: 0, C: 0, D: 0, M: 0, NS: 0, Proc: 0 };
+      const stages = [];
+      model.stages.forEach((st) => {
+        const x = model.rows[st.level].get(s.id);
+        if (!x || !x.shot) return;
+        Object.keys(sum).forEach((k) => { sum[k] += x.hits[k]; });
+        stages.push({ n: st.n, name: st.name, code: st.code, pct: x.pctDiv, hf: x.hf, result: x.resAll });
+      });
+      return {
+        div: s.div, cls: s.cls, mem: s.mem, dq: s.dq, rank: r.rankDiv, of: group(people, s, true), pct: r.pctDiv,
+        rankAll: r.rankAll, ofAll: group(people, s, false), pctAll: r.pctAll, result: r.resAll, hits: sum, stages,
+      };
+    })
+    .filter((e) => e.dq || e.stages.length);
+}
+
+function saveMyResults(model, def) {
+  const name = String(store.get(ACCOUNT, '') || '');
+  const h = loadHistory();
+  const id = resultsId(location.pathname);
+  if (!h.on || !name || !id || !model.stages.length) return;
+  const members = new Set(Object.values(h.matches).flatMap((m) => (m.entries || []).map((e) => String(e.mem || '').toLowerCase())).filter((x) => /\d{3}/.test(x)));
+  const entries = myEntries(model, [name, ...h.also.split(/[,，]/)], members);
+  if (!entries.length) return;
+  const match = { name: String(def.match_name || ''), date: String(def.match_date || '').slice(0, 10), type: model.type, entries };
+  if (JSON.stringify(h.matches[id]) === JSON.stringify(match)) return;
+  h.matches[id] = match;
+  saveHistory(h);
+}
+
+function historyCsv(h) {
+  const cell = (v) => {
+    let s = v == null ? '' : String(v);
+    if (typeof v === 'string' && /^[=+\-@\t]/.test(s)) s = `'${s}`; // a match name must not become a formula
+    return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const head = ['Date', 'Match', 'Type', 'Division', 'Class', 'Division rank', 'Division shooters', 'Division %', 'Overall rank', 'Overall shooters', 'Overall %', 'Result', 'A', 'C', 'D', 'M', 'NS', 'Proc', 'DQ'];
+  const rows = historyList(h).flatMap(([, m]) => m.entries.map((e) => [m.date, m.name, m.type, e.div, e.cls, e.rank, e.of, e.pct, e.rankAll, e.ofAll, e.pctAll, e.result,
+    ...['A', 'C', 'D', 'M', 'NS', 'Proc'].map((k) => (e.hits || {})[k]), e.dq ? 'yes' : '']));
+  return [head, ...rows].map((r) => r.map(cell).join(',')).join('\r\n') + '\r\n';
+}
+const historyList = (h) => Object.entries(h.matches).filter(([, m]) => m && Array.isArray(m.entries)).sort((a, b) => String(b[1].date).localeCompare(String(a[1].date)));
+
+function downloadText(name, type, text) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+
+// ---------- Calendar: your squad times as events ----------
+const DAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+
+// "Match starts: Saturday, January 02, 2027 @ 8:30 AM" -> Date (local time)
+function matchTime(text, label) {
+  const m = String(text).match(new RegExp(`${label}:\\s*\\w+,\\s*(\\w+)\\s+(\\d{1,2}),\\s*(\\d{4})(?:\\s*@\\s*(\\d{1,2}):(\\d{2})\\s*([AP])M)?`, 'i'));
+  const month = m ? MONTHS.indexOf(m[1].toLowerCase()) : -1;
+  if (month === -1) return null;
+  const hour = m[4] ? (Number(m[4]) % 12) + (m[6].toUpperCase() === 'P' ? 12 : 0) : 0;
+  return new Date(Number(m[3]), month, Number(m[2]), hour, m[4] ? Number(m[5]) : 0);
+}
+
+// When does this entry shoot? The squad name may hold a weekday and a time ("Sunday 1:00").
+// Without AM / PM the match hours decide, else 7:00-11:59 is morning.
+// Returns { start: Date, end: Date, allDay }
+function entryTime({ squad = '', starts, ends, day }) {
+  const first = starts || (/^\d{4}-\d{2}-\d{2}$/.test(day || '') ? new Date(...day.split('-').map((x, i) => Number(x) - (i === 1 ? 1 : 0))) : null);
+  if (!first) return null;
+  const addDays = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+  const date = addDays(first, 0);
+  const last = ends ? addDays(ends, 0) : addDays(first, 6);
+  let on = date;
+  const named = squad.toLowerCase().match(/\b(sun|mon|tue|wed|thu|fri|sat)(?:s|r|rs|nes|ur)?(?:day)?\b/);
+  if (named) {
+    const want = DAYS.findIndex((d) => d.startsWith(named[1]));
+    for (let d = date; d <= last; d = addDays(d, 1)) if (d.getDay() === want) { on = d; break; }
+  }
+  const t = squad.match(/\b(\d{1,2}):(\d{2})\s*(?:([ap])\.?m\b)?/i) || squad.match(/\b(\d{1,2})()\s*([ap])\.?m\b/i);
+  if (t && Number(t[1]) <= 23 && Number(t[2] || 0) < 60) {
+    let hour = Number(t[1]);
+    if (t[3]) hour = (hour % 12) + (t[3].toLowerCase() === 'p' ? 12 : 0);
+    else if (hour >= 1 && hour <= 12) {
+      const [am, pm] = [hour % 12, (hour % 12) + 12];
+      const open = starts && ends && ends.getHours() > starts.getHours();
+      const fits = (h) => h >= starts.getHours() - 1 && h <= ends.getHours() + 1;
+      if (open && fits(am) !== fits(pm)) hour = fits(am) ? am : pm;
+      else hour = am >= 7 ? am : pm;
+    }
+    const start = new Date(on.getFullYear(), on.getMonth(), on.getDate(), hour, Number(t[2] || 0));
+    return { start, end: new Date(start.getTime() + 2 * 3600e3), allDay: false }; // length unknown: two hours
+  }
+  const oneDay = starts && ends && ends > starts && ends.toDateString() === starts.toDateString();
+  if (oneDay && !named) return { start: starts, end: ends, allDay: false };
+  return { start: on, end: addDays(on, 1), allDay: true };
+}
+
+const pad2 = (n) => String(n).padStart(2, '0');
+const calDay = (d) => `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}`;
+const calStamp = (d, allDay) => calDay(d) + (allDay ? '' : `T${pad2(d.getHours())}${pad2(d.getMinutes())}00`); // local wall time, no zone
+
+function icsFile(events) {
+  const text = (s) => String(s || '').replace(/\\/g, '\\\\').replace(/\r?\n/g, '\\n').replace(/([,;])/g, '\\$1');
+  const fold = (line) => { // at most 75 bytes per line, never inside a character
+    const out = [];
+    let part = '';
+    let size = 0;
+    for (const ch of line) {
+      const n = new TextEncoder().encode(ch).length;
+      if (size + n > 74) { out.push(part); part = ' '; size = 1; }
+      part += ch;
+      size += n;
+    }
+    return out.concat(part).join('\r\n');
+  };
+  const now = new Date().toISOString().replace(/[-:]|\.\d+/g, '');
+  const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//PractiScore Plus//EN', 'CALSCALE:GREGORIAN'];
+  events.forEach((e) => {
+    const kind = e.allDay ? ';VALUE=DATE' : '';
+    lines.push('BEGIN:VEVENT', `UID:${e.uid}@practiscore-plus`, `DTSTAMP:${now}`, `DTSTART${kind}:${calStamp(e.start, e.allDay)}`, `DTEND${kind}:${calStamp(e.end, e.allDay)}`,
+      `SUMMARY:${text(e.title)}`, `DESCRIPTION:${text(e.details)}`);
+    if (e.place) lines.push(`LOCATION:${text(e.place)}`);
+    lines.push('END:VEVENT');
+  });
+  return lines.concat('END:VCALENDAR', '').map(fold).join('\r\n');
+}
+
+const googleCalendarUrl = (e) => 'https://calendar.google.com/calendar/render?' + new URLSearchParams({
+  action: 'TEMPLATE', text: e.title, dates: `${calStamp(e.start, e.allDay)}/${calStamp(e.end, e.allDay)}`, details: e.details, location: e.place || '',
+});
+
+// Same entry, same id, so a second import updates the event. The registration address is private, so only a hash of it is used.
+function shortHash(s) {
+  let h = 5381;
+  let k = 52711;
+  for (const ch of s) { const c = ch.codePointAt(0); h = Math.imul(h, 33) ^ c; k = Math.imul(k, 31) ^ c; }
+  return (h >>> 0).toString(36) + (k >>> 0).toString(36);
+}
+
 // ---------- Results panel CSS ----------
 const RESULTS_CSS = `
 /* % range: margin keeps the handles off "%" and the value */
@@ -587,6 +818,9 @@ table.heat{border-collapse:separate;border-spacing:0;font-size:12px;font-variant
 .chart svg{display:block;max-width:100%}
 .chart text{font-size:11px;fill:var(--muted)}
 .chart text.v{font-weight:600;fill:var(--ink);paint-order:stroke;stroke:#fff;stroke-width:3px;stroke-linejoin:round}
+
+.chart text.p{font-weight:600;fill:var(--ink)}
+.say{margin:3px 0;color:var(--ink)}
 
 /* What if */
 .wi-grid{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;align-items:center;margin:6px 0}
@@ -680,7 +914,9 @@ function resultsModule() {
       const size = results ? results.length : 0;
       if (model && !fromTable && source.results === results && source.size === size) return model; // same data
       source = { results, size };
-      return buildModel(matchDef, typeof scores === 'undefined' ? null : scores, results);
+      const fresh = buildModel(matchDef, typeof scores === 'undefined' ? null : scores, results);
+      if (fresh) try { saveMyResults(fresh, matchDef); } catch (e) { /* saving is optional */ }
+      return fresh;
     } catch (e) { return null; }
   }
   const pageScores = () => { try { return typeof scores === 'undefined' ? null : scores; } catch (e) { return null; } };
@@ -1229,8 +1465,10 @@ tr.psp-me>td{background-color:#fef9c3!important}
 
   // ---------- Tab 3: Personal trend ----------
   // W = real pixel width of the container (300-760). mine / avg: (number|null)[]
-  function lineChart(W, stages, name, mine, avg) {
-    const H = 250, L = 32, R = 6, T = 24, B = 26, IN = 16; // T leaves room for a label above 100, IN keeps the first label off the axis
+  function lineChart(W, stages, name, mine, avg, places) {
+    const told = places.some((p) => p !== null); // second line under the axis: place after each Stage
+    const B = told ? 42 : 26;
+    const H = 224 + B, L = 32, R = 6, T = 24, IN = 16; // T leaves room for a label above 100, IN keeps the first label off the axis
     const labels = stages.map(stageLabel);
     const n = labels.length;
     const step = n > 1 ? (W - L - R - 2 * IN) / (n - 1) : 0;
@@ -1243,7 +1481,8 @@ tr.psp-me>td{background-color:#fef9c3!important}
       g += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="#e5e7eb"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${v}</text>`;
     });
     const every = Math.ceil(24 / Math.max(step, 1));
-    labels.forEach((lb, i) => { if (i % every === 0) g += `<text x="${x(i)}" y="${H - 8}" text-anchor="middle">${esc(lb)}</text>`; });
+    labels.forEach((lb, i) => { if (i % every === 0) g += `<text x="${x(i)}" y="${H - B + 18}" text-anchor="middle">${esc(lb)}</text>${places[i] === null ? '' : `<text class="p" x="${x(i)}" y="${H - 8}" text-anchor="middle">${places[i]}</text>`}`; });
+    if (told) g += `<text x="0" y="${H - 8}">Place</text>`;
     const path = (vals) => vals.map((v, i) => (v === null ? '' : `${i && vals[i - 1] !== null ? 'L' : 'M'}${x(i).toFixed(1)} ${y(v).toFixed(1)}`)).join(''); // a Stage not shot = a gap
     g += `<path d="${path(avg)}" fill="none" stroke="#6b7280" stroke-width="2" stroke-dasharray="5 4"/>`;
     g += `<path d="${path(mine)}" fill="none" stroke="#1d4ed8" stroke-width="2"/>`;
@@ -1260,11 +1499,42 @@ tr.psp-me>td{background-color:#fef9c3!important}
       if (a !== null && Math.abs(a - py) < 20) below = a < py;          // average line is close: go to the other side
       if (py + 18 > H - B) below = false;
       if (py - 18 < 4) below = true;
-      g += `<circle cx="${px}" cy="${py}" r="4" fill="#1d4ed8" stroke="#fff" stroke-width="1.5"><title>${esc(stageTitle(stages[i]))}: ${v.toFixed(1)}%${avg[i] === null ? '' : `, average ${avg[i].toFixed(1)}%`}</title></circle>`;
+      g += `<circle cx="${px}" cy="${py}" r="4" fill="#1d4ed8" stroke="#fff" stroke-width="1.5"><title>${esc(stageTitle(stages[i]))}: ${v.toFixed(1)}%${avg[i] === null ? '' : `, average ${avg[i].toFixed(1)}%`}${places[i] === null ? '' : `. Place after this Stage: ${places[i]}, everybody on the same Stages`}</title></circle>`;
       if (all || pick.has(i)) g += `<text class="v" x="${px}" y="${py + (below ? 17 : -9)}" text-anchor="middle">${v.toFixed(dec)}</text>`;
     });
-    const alt = `${name}, % per Stage: ` + labels.map((lb, i) => `${lb} ${mine[i] === null ? 'not shot' : mine[i].toFixed(1)}`).join(', ');
+    const alt = `${name}, % per Stage: ` + labels.map((lb, i) => `${lb} ${mine[i] === null ? 'not shot' : mine[i].toFixed(1)}${places[i] === null ? '' : `, place ${places[i]}`}`).join(', ');
     return `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(alt)}">${g}</svg>`;
+  }
+
+  // Two short sentences above the chart: what the mistakes cost, and where the match turned
+  const ordinal = (n) => n + (['th', 'st', 'nd', 'rd'][n % 100 > 10 && n % 100 < 14 ? 0 : n % 10] || 'th');
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  function tellMatch(id, list, places) {
+    const out = [];
+    const c = mistakeCost(model, id, view.scope);
+    if (c) {
+      const place = c.after.rank === c.before.rank ? `still ${ordinal(c.before.rank)} without them` : `without them <b>${ordinal(c.after.rank)}</b>, not ${ordinal(c.before.rank)}`;
+      if (c.mode === 'time') {
+        const what = model.type === 'idpa' ? 'Points down and penalties' : 'Penalties';
+        out.push(c.seconds > 0 ? `${what} cost <b>${c.seconds.toFixed(2)} s</b>: ${place}.` : 'No penalties.');
+      } else {
+        const parts = [[c.count.M, 'miss', 'misses'], [c.count.NS, 'no-shoot', 'no-shoots'], [c.count.Proc, 'procedural', 'procedurals']].filter(([n]) => n > 0).map((x) => plural(...x));
+        out.push((parts.length ? `${parts.join(' + ')} cost <b>${c.points.toFixed(1)} match pts</b>: ${place}.` : 'No misses or penalties.') +
+          (c.hits > 0.05 ? ` C and D hits cost ${c.hits.toFixed(1)}.` : ''));
+      }
+    }
+    let up = null;
+    let down = null;
+    places.forEach((p, i) => {
+      if (!i || p === null || places[i - 1] === null) return;
+      const step = { st: list[i], from: places[i - 1], to: p, n: p - places[i - 1] };
+      if (step.n >= 2 && (!down || step.n > down.n)) down = step;
+      if (step.n <= -2 && (!up || step.n < up.n)) up = step;
+    });
+    const say = (x, text) => `${esc(stageLabel(x.st))} ${text}: ${ordinal(x.from)} → <b>${ordinal(x.to)}</b>.`;
+    const turns = [down && say(down, 'cost the most places'), up && say(up, 'won the most places')].filter(Boolean);
+    if (turns.length) out.push(turns.join(' '));
+    return out.map((x) => `<p class="say">${x}</p>`).join('');
   }
 
   function renderTrend() {
@@ -1287,10 +1557,12 @@ tr.psp-me>td{background-color:#fef9c3!important}
       ? `You shot ${esc(s.div)}: this puts your ${model.lower ? 'times' : 'hit factors'} next to the ${esc(div)} Stage winners`
       : match ? `Match ${pctOf(match, div).toFixed(2)}%` : '';
     const key = (color, dash, text) => `<span><svg viewBox="0 0 24 8" aria-hidden="true"><path d="M0 4H24" stroke="${color}" stroke-width="2"${dash ? ' stroke-dasharray="5 4"' : ''}/></svg>${esc(text)}</span>`;
+    const places = rankStory(model, id, view.scope, list);
     const width = Math.max(300, Math.min(760, el('body').clientWidth || 760));
     return `<div class="ctl"><label>Shooter <select id="who">${opts}</select></label>${picker}<span>${info}</span></div>
       <div class="legend">${key('#1d4ed8', false, s.name)}${key('#6b7280', true, `Average of ${groupName()}`)}</div>
-      <div class="chart scroll">${lineChart(width, list, s.name, list.map((st) => stagePct(model, id, st.level, div)), list.map((st) => at.get(st)))}</div>`;
+      ${tellMatch(id, list, places)}
+      <div class="chart scroll">${lineChart(width, list, s.name, list.map((st) => stagePct(model, id, st.level, div)), list.map((st) => at.get(st)), places)}</div>`;
   }
 
   // ---------- Tab 4: What if ----------
@@ -2103,23 +2375,49 @@ function squadModule() {
   }
 }
 
-// ---------- Dashboard: your Division, Class and squad next to every upcoming event ----------
-// Several entries in one match look the same in the list, so read each registration page (your own,
-// same site, read-only) and show what you entered. Those pages hold personal data: only the Division,
-// Class and squad are used, and nothing is stored.
+// ---------- Dashboard ----------
+// Upcoming Events: your Division, Class and squad on every row, and the squad times as calendar events.
+// Several entries in one match look the same in the list, so read each registration page (your own, same
+// site, read-only). Those pages hold personal data: only the Division, Class, squad and match time are
+// used, and none of it is stored.
+// Recent Events: your saved results on every row, and the list of all saved results.
 function dashboardModule() {
-  const isEntry = (a) => a.origin === location.origin && /^\/[^/]+\/shooter\/[^/]+\/?$/.test(a.pathname);
-  const table = [...document.querySelectorAll('.panel')]
-    .filter((p) => { const h = p.querySelector('.panel-heading'); return h && /^\s*Upcoming Events/i.test(h.textContent); })
-    .map((p) => p.querySelector('table')).find(Boolean);
-  const links = table ? [...table.querySelectorAll('td a[href]')].filter(isEntry) : [];
-  if (!links.length) return;
+  const account = document.title.match(/^\s*([^|]+?)\s*\|\s*Dashboard\s*\|\s*PractiScore\s*$/i); // "Ann Example | Dashboard | PractiScore"
+  if (account && store.get(ACCOUNT, '') !== account[1]) store.set(ACCOUNT, account[1]);
+  const panelOf = (title) => [...document.querySelectorAll('.panel')]
+    .find((p) => { const h = p.querySelector('.panel-heading'); return h && title.test(h.textContent) && p.querySelector('table'); });
 
   const style = document.createElement('style');
-  style.textContent = '.psp-ev-tag,.psp-ev-squad{position:relative}.psp-ev-tag{display:inline-block;margin-left:8px;padding:0 6px;border-radius:3px;font:600 11px/18px -apple-system,"Segoe UI",Roboto,sans-serif;color:#fff;vertical-align:1px;white-space:nowrap}' +
+  style.textContent = '.psp-ev-tag,.psp-ev-squad,.psp-ev-cal{position:relative}.psp-ev-tag{display:inline-block;margin-left:8px;padding:0 6px;border-radius:3px;font:600 11px/18px -apple-system,"Segoe UI",Roboto,sans-serif;color:#fff;vertical-align:1px;white-space:nowrap}' +
     '.psp-ev-tag .c{margin-left:5px;padding-left:5px;border-left:1px solid rgba(255,255,255,.5)}' +
-    '.psp-ev-squad{margin-left:8px;font-size:12px;color:#4b5563;white-space:nowrap}';
+    '.psp-ev-squad{margin-left:8px;font-size:12px;color:#4b5563;white-space:nowrap}' +
+    '.psp-ev-cal,.psp-ev-cal:hover{margin-left:8px;text-decoration:none;font-size:13px}' +
+    '.psp-ev-res{position:relative;display:inline-grid;grid-template-columns:auto auto;gap:3px 8px;margin-left:8px;vertical-align:middle;align-items:center;font-size:12px;color:#4b5563;white-space:nowrap;font-variant-numeric:tabular-nums}' +
+    '.psp-ev-res .psp-ev-tag{margin-left:0;justify-self:start}';
   document.head.appendChild(style);
+
+  const upcoming = panelOf(/^\s*Upcoming Events/i);
+  const recent = panelOf(/^\s*Recent Events/i);
+  if (upcoming) upcomingEvents(upcoming);
+  if (recent) recentEvents(recent);
+}
+
+const eventColors = new Map(); // same Division, same color everywhere on the Dashboard
+function eventTag(div, cls) {
+  if (!eventColors.has(div)) eventColors.set(div, DIV_COLORS[eventColors.size % DIV_COLORS.length]);
+  const tag = document.createElement('span');
+  tag.className = 'psp-ev-tag notranslate';
+  tag.setAttribute('translate', 'no');
+  tag.style.background = eventColors.get(div);
+  tag.innerHTML = [div && esc(div), cls && (div ? `<span class="c">${esc(cls)}</span>` : esc(cls))].filter(Boolean).join('');
+  return tag;
+}
+
+function upcomingEvents(panel) {
+  const table = panel.querySelector('table');
+  const isEntry = (a) => a.origin === location.origin && /^\/[^/]+\/shooter\/[^/]+\/?$/.test(a.pathname);
+  const links = [...table.querySelectorAll('td a[href]')].filter(isEntry);
+  if (!links.length) return;
 
   const squash = (s) => String(s || '').replace(/\s+/g, ' ').trim();
   // "Squad Sunday 11:30 11" reads better as "Sunday 11:30 · Squad 11"; other names stay as they are
@@ -2136,21 +2434,18 @@ function dashboardModule() {
     const choice = doc.querySelector('label.radio input[name="squad"]');
     const own = doc.querySelector('.alert-success > label.radio');
     if (own) own.querySelectorAll('.help-block, .saved, .squadList').forEach((n) => n.remove());
-    return { div: field('division'), cls: field('class'), squad: own ? squadText(squash(own.textContent)) : choice ? 'No squad yet' : '' };
+    const text = squash(doc.body.textContent);
+    const place = (text.match(/\bLocation:(.{0,160}?)Match starts:/i) || [])[1];
+    return { div: field('division'), cls: field('class'), squad: own ? squadText(squash(own.textContent)) : choice ? 'No squad yet' : '',
+      starts: matchTime(text, 'Match starts'), ends: matchTime(text, 'Match ends'), place: squash(place) };
   }
 
-  const shown = []; // [link, tag, squad text]
-  const colors = new Map(); // same Division, same color
+  const shown = []; // [link, tag, squad text, calendar link]
   function show(link, { div, cls, squad }) {
     let tag = null;
     let text = null;
     if (div || cls) {
-      if (!colors.has(div)) colors.set(div, DIV_COLORS[colors.size % DIV_COLORS.length]);
-      tag = document.createElement('span');
-      tag.className = 'psp-ev-tag notranslate';
-      tag.setAttribute('translate', 'no');
-      tag.style.background = colors.get(div);
-      tag.innerHTML = [div && esc(div), cls && (div ? `<span class="c">${esc(cls)}</span>` : esc(cls))].filter(Boolean).join('');
+      tag = eventTag(div, cls);
     }
     if (squad) {
       text = document.createElement('span');
@@ -2158,36 +2453,204 @@ function dashboardModule() {
       text.textContent = squad;
     }
     link.after(...[tag, text].filter(Boolean));
-    shown.push([link, tag, text]);
+    shown.push([link, tag, text, null]);
   }
 
-  // Tags and squads line up in two columns, in the middle of the space after the names. They are only
-  // shifted (position: relative), so the site's column widths stay as they are. Where the cell is too
-  // narrow for that, they just follow the name.
+  // Tag, squad and calendar link line up in columns, in the middle of the space after the names. They are
+  // only shifted (position: relative), so the site's column widths stay as they are. Where the cell is
+  // too narrow for that, they just follow the name.
   const GAP = 8; // also the padding of the site's cells
   function align() {
-    const all = shown.flatMap(([, tag, text]) => [tag, text]).filter(Boolean);
-    all.forEach((el) => { el.style.left = ''; });
-    const box = new Map(shown.flat().filter(Boolean).map((el) => [el, el.getBoundingClientRect()]));
-    const widest = (i) => Math.max(0, ...shown.map((row) => (row[i] ? box.get(row[i]).width : 0)));
-    const from = Math.max(...shown.map(([a]) => box.get(a).right));
+    shown.forEach((row) => row.slice(1).forEach((el) => { if (el) el.style.left = ''; }));
+    const box = shown.map((row) => row.map((el) => el && el.getBoundingClientRect()));
+    const widths = [1, 2, 3].map((i) => Math.max(0, ...box.map((x) => (x[i] ? x[i].width : 0))));
+    const from = Math.max(...box.map((x) => x[0].right));
     const to = Math.min(...shown.map(([a]) => a.closest('td').getBoundingClientRect().right)) - GAP;
-    const tagWidth = widest(1);
-    const free = to - from - (tagWidth + GAP + widest(2));
+    const free = to - from - widths.reduce((n, w) => n + (w ? w + GAP : 0), -GAP);
     if (free < 2 * GAP) return;
-    const start = from + free / 2;
-    shown.forEach(([, tag, text]) => {
-      if (tag) tag.style.left = `${start - box.get(tag).left}px`;
-      if (text) text.style.left = `${start + tagWidth + GAP - box.get(text).left}px`;
+    let at = from + free / 2;
+    widths.forEach((w, i) => {
+      if (!w) return;
+      shown.forEach((row, n) => { if (row[i + 1]) row[i + 1].style.left = `${at - box[n][i + 1].left}px`; });
+      at += w + GAP;
     });
   }
 
   Promise.all(links.map((a) => readEntry(a.href).catch(() => null))).then((entries) => { // one failed page does not stop the others
-    entries.forEach((entry, i) => { if (entry) show(links[i], entry); });
-    if (!shown.length) return;
+    entries.forEach((entry, i) => show(links[i], entry || {}));
+    addCalendar(entries);
     align();
     window.addEventListener('resize', debounce(align, 100));
   });
+
+  function addCalendar(entries) {
+    const events = links.map((link, i) => {
+      const e = entries[i] || {};
+      const row = link.closest('tr');
+      const day = row && ([...row.cells].map((c) => squash(c.textContent)).find((x) => /^\d{4}-\d{2}-\d{2}$/.test(x)) || '');
+      const time = entryTime({ squad: e.squad || '', starts: e.starts, ends: e.ends, day });
+      if (!time) return null;
+      const name = squash(link.textContent);
+      return { ...time, uid: shortHash(link.pathname), title: e.div ? `${name} – ${e.div}` : name, place: e.place,
+        details: [[e.div, e.cls].filter(Boolean).join(' / '), e.squad, `${location.origin}/${link.pathname.split('/')[1]}/register`].filter(Boolean).join('\n'), link };
+    }).filter(Boolean);
+    if (!events.length) return;
+    events.forEach((e) => {
+      const a = document.createElement('a');
+      a.className = 'psp-ev-cal';
+      a.href = googleCalendarUrl(e);
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.textContent = '📅';
+      const when = e.start.toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric', ...(e.allDay ? {} : { hour: 'numeric', minute: '2-digit' }) });
+      a.title = `Add to Google Calendar: ${when}${e.allDay ? '' : ' (2 h unless the match says otherwise)'}`;
+      a.setAttribute('aria-label', a.title);
+      const row = shown.find(([l]) => l === e.link);
+      (row[2] || row[1] || e.link).after(a);
+      row[3] = a;
+    });
+    const heading = panel.querySelector('.panel-heading h4') || panel.querySelector('.panel-heading');
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn btn-default btn-xs pull-right psp-ev-ics';
+    button.textContent = 'Calendar file (.ics)';
+    button.title = `Download all ${events.length} entries as one calendar file (Apple Calendar, Outlook, Google Calendar import). Export again after a squad change.`;
+    button.addEventListener('click', () => downloadText('practiscore-matches.ics', 'text/calendar;charset=utf-8', icsFile(events)));
+    heading.append(button);
+  }
+}
+
+// ---------- Recent Events: saved results ----------
+function recentEvents(panel) {
+  const links = [...panel.querySelectorAll('td a[href]')].filter((a) => a.origin === location.origin && resultsId(a.pathname));
+  const score = (e) => (e.dq ? 'DQ' : `${e.rank || '—'} of ${e.of} · ${Number(e.pct || 0).toFixed(1)}%`);
+
+  // One line per Division, in the same place on every row
+  function drawRows(h) {
+    panel.querySelectorAll('.psp-ev-res').forEach((n) => n.remove());
+    const blocks = links.map((link) => {
+      const m = h.matches[resultsId(link.pathname)];
+      if (!m || !Array.isArray(m.entries) || !m.entries.length) return null;
+      const box = document.createElement('span');
+      box.className = 'psp-ev-res notranslate';
+      m.entries.forEach((e) => {
+        const text = document.createElement('span');
+        text.textContent = score(e);
+        text.title = e.dq ? '' : `Overall ${e.rankAll || '—'} of ${e.ofAll}, ${Number(e.pctAll || 0).toFixed(1)}%`;
+        box.append(eventTag(e.div, e.cls), text);
+      });
+      link.after(box);
+      return [link, box];
+    }).filter(Boolean);
+    if (!blocks.length) return;
+    const tags = blocks.flatMap(([, box]) => [...box.querySelectorAll('.psp-ev-tag')]);
+    blocks.forEach(([, box]) => { box.style.left = ''; box.style.gridTemplateColumns = ''; });
+    const wide = Math.ceil(Math.max(...tags.map((t) => t.getBoundingClientRect().width)));
+    blocks.forEach(([, box]) => { box.style.gridTemplateColumns = `${wide}px auto`; });
+    const rect = (el) => el.getBoundingClientRect();
+    const from = Math.max(...blocks.map(([a]) => rect(a).right));
+    const to = Math.min(...blocks.map(([a]) => rect(a.closest('td')).right)) - 8;
+    const free = to - from - Math.max(...blocks.map(([, box]) => rect(box).width));
+    if (free < 16) return; // narrow: right after the name
+    const at = blocks.map(([, box]) => rect(box).left);
+    blocks.forEach(([, box], i) => { box.style.left = `${from + free / 2 - at[i]}px`; });
+  }
+
+  // ---------- The list below the table ----------
+  const host = document.createElement('div');
+  host.id = 'psplus-history';
+  host.className = 'notranslate';
+  const ui = host.attachShadow({ mode: 'open' });
+  ui.innerHTML = `<style>${UI_BASE_CSS}
+    .panel{padding:0}summary{cursor:pointer;padding:8px 12px;font-weight:600}.in{padding:0 12px 10px}
+    .scroll{overflow-x:auto;max-height:420px;overflow-y:auto}table{border-collapse:collapse;font-variant-numeric:tabular-nums}
+    th,td{padding:3px 10px;border-bottom:1px solid #e5e7eb;text-align:right;white-space:nowrap}th{color:var(--muted);font-weight:600;position:sticky;top:0;background:#fff}
+    .l{text-align:left}td a{color:var(--brand);text-decoration:none}td a:hover{text-decoration:underline}
+    .x{border:0;background:none;color:var(--muted);cursor:pointer;padding:0 6px;min-height:24px}.x:hover{color:var(--down)}
+    .acts{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;margin-top:8px}.danger{color:var(--down)}
+    .legend{display:flex;flex-wrap:wrap;gap:4px 14px;color:var(--muted);font-size:12px}.legend i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:5px}
+    svg text{font-size:11px;fill:var(--muted)}</style>
+    <details class="panel"><summary id="sum"></summary><div class="in"><div id="chart"></div><div id="list"></div>
+      <div class="acts"><label><input type="checkbox" id="on"> Save my results</label>
+        <label title="Other names you register with, comma separated. Then open those matches again.">Also me <input type="text" id="also" placeholder="e.g. Nate Example" autocomplete="off" spellcheck="false"></label>
+        <button type="button" class="btn" id="csv">Export CSV</button><button type="button" class="btn" id="backup">Backup</button>
+        <button type="button" class="btn" id="restore">Restore</button><button type="button" class="btn" id="wipe">Delete all</button><span id="msg" role="status"></span></div>
+      <p class="note">Open a match once and your own result is saved here. It stays in this browser and is never sent anywhere. % is against the Division winner of that day.</p>
+      <input type="file" id="file" accept=".json,application/json" hidden></div></details>`;
+  const $ = (id) => ui.getElementById(id);
+  (panel.querySelector('.panel-body') || panel).append(host);
+
+  function chart(list) { // Division % over time, one line per Division
+    const lines = new Map();
+    list.slice().reverse().forEach(([, m]) => m.entries.forEach((e) => {
+      const t = Date.parse(m.date);
+      if (e.dq || !(e.pct > 0) || Number.isNaN(t)) return;
+      if (!lines.has(e.div)) lines.set(e.div, []);
+      lines.get(e.div).push({ t, v: Number(e.pct), tip: `${m.date} ${m.name}: ${e.div} ${score(e)}` });
+    }));
+    const all = [...lines.values()].flat();
+    if (new Set(all.map((p) => p.t)).size < 2) return '';
+    const W = 640, H = 170, L = 30, R = 10, T = 10, B = 22;
+    const [a, b] = [Math.min(...all.map((p) => p.t)), Math.max(...all.map((p) => p.t))];
+    const x = (t) => L + 8 + ((t - a) / (b - a)) * (W - L - R - 16);
+    const y = (v) => T + (1 - Math.min(100, v) / 100) * (H - T - B);
+    const day = (t) => new Date(t).toISOString().slice(0, 10);
+    const grid = [0, 50, 100].map((v) => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="#e5e7eb"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${v}</text>`).join('');
+    const color = (div) => { eventTag(div, ''); return eventColors.get(div); };
+    const draw = [...lines].map(([div, ps]) => `<polyline points="${ps.map((p) => `${x(p.t).toFixed(1)},${y(p.v).toFixed(1)}`).join(' ')}" fill="none" stroke="${color(div)}" stroke-width="2"/>` +
+      ps.map((p) => `<circle cx="${x(p.t).toFixed(1)}" cy="${y(p.v).toFixed(1)}" r="4" fill="${color(div)}" stroke="#fff"><title>${esc(p.tip)}</title></circle>`).join('')).join('');
+    return `<div class="legend">${[...lines.keys()].map((d) => `<span><i style="background:${color(d)}"></i>${esc(d || 'No division')}</span>`).join('')}</div>
+      <svg viewBox="0 0 ${W} ${H}" style="width:100%;max-width:${W}px" role="img" aria-label="Division % per match over time">${grid}<text x="${L}" y="${H - 6}">${day(a)}</text><text x="${W - R}" y="${H - 6}" text-anchor="end">${day(b)}</text>${draw}</svg>`;
+  }
+
+  let sure = false;
+  function draw() {
+    const h = loadHistory();
+    const list = historyList(h);
+    drawRows(h);
+    $('sum').textContent = list.length ? `My results · ${list.length} saved` : 'My results · open a match once and it is saved here';
+    $('on').checked = h.on;
+    if (ui.activeElement !== $('also')) $('also').value = h.also;
+    ['csv', 'backup', 'wipe'].forEach((id) => { $(id).disabled = !list.length; });
+    $('wipe').textContent = sure ? 'Really delete all?' : 'Delete all';
+    $('wipe').classList.toggle('danger', sure);
+    $('chart').innerHTML = chart(list);
+    $('list').innerHTML = list.length ? `<div class="scroll"><table><thead><tr><th class="l">Date</th><th class="l">Match</th><th class="l">Division</th><th>Place</th><th>%</th><th>Overall</th><th></th></tr></thead><tbody>${
+      list.map(([id, m]) => m.entries.map((e, i) => `<tr><td class="l">${i ? '' : esc(m.date)}</td><td class="l">${i ? '' : `<a href="/results/new/${esc(id)}">${esc(m.name)}</a>`}</td><td class="l">${esc([e.div, e.cls].filter(Boolean).join(' · '))}</td>` +
+        `<td>${e.dq ? 'DQ' : `${esc(e.rank || '—')} of ${esc(e.of)}`}</td><td>${e.dq ? '' : Number(e.pct || 0).toFixed(1)}</td><td>${e.dq ? '' : `${esc(e.rankAll || '—')} of ${esc(e.ofAll)}`}</td>` +
+        `<td>${i ? '' : `<button type="button" class="x" data-del="${esc(id)}" title="Remove this match from the list" aria-label="Remove ${esc(m.name)}">✕</button>`}</td></tr>`).join('')).join('')}</tbody></table></div>` : '';
+  }
+  const change = (edit) => { const h = loadHistory(); edit(h); saveHistory(h); draw(); };
+  const say = (text) => { $('msg').textContent = text; };
+
+  $('on').addEventListener('change', (e) => change((h) => { h.on = e.target.checked; }));
+  $('also').addEventListener('change', (e) => change((h) => { h.also = e.target.value.trim(); }));
+  $('csv').addEventListener('click', () => downloadText('my-practiscore-results.csv', 'text/csv;charset=utf-8', '\ufeff' + historyCsv(loadHistory())));
+  $('backup').addEventListener('click', () => downloadText('practiscore-plus-backup.json', 'application/json', JSON.stringify({ app: 'practiscore-plus', matches: loadHistory().matches }, null, 1)));
+  $('restore').addEventListener('click', () => $('file').click());
+  $('file').addEventListener('change', async () => {
+    const file = $('file').files[0];
+    $('file').value = '';
+    if (!file) return;
+    try {
+      const data = JSON.parse(await file.text());
+      const good = Object.entries((data && data.app === 'practiscore-plus' && data.matches) || {}).filter(([id, m]) => /^[0-9a-f-]{36}$/.test(id) && m && Array.isArray(m.entries));
+      if (!good.length) throw new Error('empty');
+      change((h) => { good.forEach(([id, m]) => { if (!h.matches[id]) h.matches[id] = m; }); }); // what is saved here wins
+      say(`${good.length} matches read.`);
+    } catch (e) { say('This is not a PractiScore Plus backup.'); }
+  });
+  $('wipe').addEventListener('click', () => {
+    if (!sure) { sure = true; draw(); setTimeout(() => { sure = false; draw(); }, 5000); return; }
+    sure = false;
+    change((h) => { h.matches = {}; });
+    say('Deleted.');
+  });
+  $('list').addEventListener('click', (e) => { const b = e.target.closest('[data-del]'); if (b) change((h) => { delete h.matches[b.dataset.del]; }); });
+  window.addEventListener('storage', (e) => { if (e.key === 'psplus_' + historyKey()) draw(); }); // a match opened in another tab
+  window.addEventListener('pageshow', (e) => { if (e.persisted) draw(); });
+  window.addEventListener('resize', debounce(() => drawRows(loadHistory()), 100));
+  draw();
 }
 
 // ---------- Entry: one script, one module per kind of page ----------
