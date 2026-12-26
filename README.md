@@ -33,7 +33,7 @@ You can also install `practiscore-plus.user.js` from this repository by opening 
 
 - **Your Division, Class and squad** next to every upcoming event, so several entries in one match are easy to tell apart.
 - **Your result on every recent match**, saved in your browser when you open the match, with a season chart, CSV export and backup.
-- **Calendar**: one click adds a squad time to Google Calendar, or download all entries as an `.ics` file.
+- **Calendar**: one button puts all your squad times into one calendar file. It remembers what you added, so the next file holds only new or changed entries.
 
 ### Squadding page and your registration page
 
@@ -49,7 +49,7 @@ The script never registers, squads or clicks anything for you.
 
 ## Privacy
 
-Everything runs locally in your browser. Settings are kept in `localStorage` and `sessionStorage` on practiscore.com. On the Dashboard, the script reads your own registration pages on practiscore.com to find your Division; nothing from them is stored. Your own results are saved only in your browser; you can export, delete or switch this off under `My results`. No data is sent anywhere, except when you click 📅, which opens Google Calendar with that event.
+Everything runs locally in your browser. Settings are kept in `localStorage` and `sessionStorage` on practiscore.com. On the Dashboard, the script reads your own registration pages on practiscore.com to find your Division; only the match name, Division and date of entries you put into the calendar are remembered. Your own results are saved only in your browser; you can export, delete or switch this off under `My results`. No data is sent anywhere.
 
 ## Changelog
 

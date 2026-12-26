@@ -2,6 +2,14 @@
 
 Versions follow the Greasy Fork release history. Small changes bump `+0.01`, new features bump `+0.1`.
 
+## 0.4.3 – One button for the whole calendar (2026-12-26)
+
+- Changed: one button, `Add all to calendar`, replaces the 📅 on every row and the old file button. It downloads one file with all your entries; open it once and they are all added. For Google Calendar, a link opens its import page.
+- Added: nothing is added twice. The script remembers what went into the file: those rows show ✓, and the next file holds only what is new or changed. The button says what it will do, e.g. `Add 1 new + Update 1 changed in calendar`.
+- Added: if your squad, time or Division changes, the row says `changed` and the update carries the same event id, so calendars that follow the standard replace the old event. If you withdraw, you are told which event to delete.
+- Added: `Not added? Undo`, for when you did not open the file.
+- What it remembers (match name, Division, date, a fingerprint) stays in this browser.
+
 ## 0.4.2 – What your mistakes cost, match story, saved results, calendar (2026-12-26)
 
 **Results pages, `Personal trend`**

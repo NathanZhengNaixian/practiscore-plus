@@ -2,7 +2,7 @@
 // @name         PractiScore Plus
 // @namespace    https://github.com/naixian/ps-plus
 // @license      GPL-3.0-or-later
-// @version      0.4.2
+// @version      0.4.3
 // @description  Makes PractiScore result and squadding pages easier to read. Results: data bars, match type detection, Division and Class chips, % range slider, rank chart, instant Stage heat map, personal trend, what your mistakes cost and What if. Squadding and registration: Division and Class of every shooter, squad suggestions, friends, open-slot watch. Dashboard: your Division, squad, results and calendar. No third-party requests.
 // @match        https://practiscore.com/results/*
 // @match        https://www.practiscore.com/results/*
@@ -735,7 +735,7 @@ function icsFile(events) {
   const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//PractiScore Plus//EN', 'CALSCALE:GREGORIAN'];
   events.forEach((e) => {
     const kind = e.allDay ? ';VALUE=DATE' : '';
-    lines.push('BEGIN:VEVENT', `UID:${e.uid}@practiscore-plus`, `DTSTAMP:${now}`, `DTSTART${kind}:${calStamp(e.start, e.allDay)}`, `DTEND${kind}:${calStamp(e.end, e.allDay)}`,
+    lines.push('BEGIN:VEVENT', `UID:${e.uid}@practiscore-plus`, `DTSTAMP:${now}`, `LAST-MODIFIED:${now}`, `SEQUENCE:${e.seq || 0}`, `DTSTART${kind}:${calStamp(e.start, e.allDay)}`, `DTEND${kind}:${calStamp(e.end, e.allDay)}`,
       `SUMMARY:${text(e.title)}`, `DESCRIPTION:${text(e.details)}`);
     if (e.place) lines.push(`LOCATION:${text(e.place)}`);
     lines.push('END:VEVENT');
@@ -743,16 +743,33 @@ function icsFile(events) {
   return lines.concat('END:VCALENDAR', '').map(fold).join('\r\n');
 }
 
-const googleCalendarUrl = (e) => 'https://calendar.google.com/calendar/render?' + new URLSearchParams({
-  action: 'TEMPLATE', text: e.title, dates: `${calStamp(e.start, e.allDay)}/${calStamp(e.end, e.allDay)}`, details: e.details, location: e.place || '',
-});
-
 // Same entry, same id, so a second import updates the event. The registration address is private, so only a hash of it is used.
 function shortHash(s) {
   let h = 5381;
   let k = 52711;
   for (const ch of s) { const c = ch.codePointAt(0); h = Math.imul(h, 33) ^ c; k = Math.imul(k, 31) ^ c; }
   return (h >>> 0).toString(36) + (k >>> 0).toString(36);
+}
+
+// ---------- Which entries are in the calendar already ----------
+// A calendar cannot be asked, so remember what went into the last file, per account, in this browser:
+// { entry id: { print, seq, title, start } }. "print" changes when the time, squad or Division changes.
+const calendarKey = () => 'calendar:' + personKey(store.get(ACCOUNT, ''));
+function loadCalendar() {
+  const c = store.get(calendarKey(), null);
+  return c && typeof c === 'object' && !Array.isArray(c) ? c : {};
+}
+const eventPrint = (e) => shortHash([calStamp(e.start, e.allDay), calStamp(e.end, e.allDay), e.title, e.details].join('|'));
+
+// -> { fresh, changed, known: events; gone: remembered future entries that are no longer listed }
+function compareCalendar(events, saved, listed, now = Date.now()) {
+  const out = { fresh: [], changed: [], known: [], gone: [] };
+  events.forEach((e) => {
+    const old = saved[e.uid];
+    (!old ? out.fresh : old.print === eventPrint(e) ? out.known : out.changed).push(e);
+  });
+  out.gone = Object.entries(saved).filter(([uid, x]) => !listed.has(uid) && x && Date.parse(x.start) > now).map(([uid, x]) => ({ uid, ...x }));
+  return out;
 }
 
 // ---------- Results panel CSS ----------
@@ -2376,10 +2393,10 @@ function squadModule() {
 }
 
 // ---------- Dashboard ----------
-// Upcoming Events: your Division, Class and squad on every row, and the squad times as calendar events.
+// Upcoming Events: your Division, Class and squad on every row, and the squad times as one calendar file.
 // Several entries in one match look the same in the list, so read each registration page (your own, same
 // site, read-only). Those pages hold personal data: only the Division, Class, squad and match time are
-// used, and none of it is stored.
+// used. What went into the calendar file is remembered in this browser, so nothing is added twice.
 // Recent Events: your saved results on every row, and the list of all saved results.
 function dashboardModule() {
   const account = document.title.match(/^\s*([^|]+?)\s*\|\s*Dashboard\s*\|\s*PractiScore\s*$/i); // "Ann Example | Dashboard | PractiScore"
@@ -2391,7 +2408,7 @@ function dashboardModule() {
   style.textContent = '.psp-ev-tag,.psp-ev-squad,.psp-ev-cal{position:relative}.psp-ev-tag{display:inline-block;margin-left:8px;padding:0 6px;border-radius:3px;font:600 11px/18px -apple-system,"Segoe UI",Roboto,sans-serif;color:#fff;vertical-align:1px;white-space:nowrap}' +
     '.psp-ev-tag .c{margin-left:5px;padding-left:5px;border-left:1px solid rgba(255,255,255,.5)}' +
     '.psp-ev-squad{margin-left:8px;font-size:12px;color:#4b5563;white-space:nowrap}' +
-    '.psp-ev-cal,.psp-ev-cal:hover{margin-left:8px;text-decoration:none;font-size:13px}' +
+    '.psp-ev-cal{margin-left:8px;font-size:12px;font-weight:600;color:#15803d}.psp-ev-msg:not(:empty){margin:8px;font-size:12px;color:#4b5563}' +
     '.psp-ev-res{position:relative;display:inline-grid;grid-template-columns:auto auto;gap:3px 8px;margin-left:8px;vertical-align:middle;align-items:center;font-size:12px;color:#4b5563;white-space:nowrap;font-variant-numeric:tabular-nums}' +
     '.psp-ev-res .psp-ev-tag{margin-left:0;justify-self:start}';
   document.head.appendChild(style);
@@ -2440,7 +2457,7 @@ function upcomingEvents(panel) {
       starts: matchTime(text, 'Match starts'), ends: matchTime(text, 'Match ends'), place: squash(place) };
   }
 
-  const shown = []; // [link, tag, squad text, calendar link]
+  const shown = []; // [link, tag, squad text, calendar mark]
   function show(link, { div, cls, squad }) {
     let tag = null;
     let text = null;
@@ -2456,7 +2473,7 @@ function upcomingEvents(panel) {
     shown.push([link, tag, text, null]);
   }
 
-  // Tag, squad and calendar link line up in columns, in the middle of the space after the names. They are
+  // Tag, squad and calendar mark line up in columns, in the middle of the space after the names. They are
   // only shifted (position: relative), so the site's column widths stay as they are. Where the cell is
   // too narrow for that, they just follow the name.
   const GAP = 8; // also the padding of the site's cells
@@ -2483,9 +2500,11 @@ function upcomingEvents(panel) {
     window.addEventListener('resize', debounce(align, 100));
   });
 
+  // ---------- One button for all entries ----------
   function addCalendar(entries) {
     const events = links.map((link, i) => {
-      const e = entries[i] || {};
+      const e = entries[i];
+      if (!e) return null; // its page could not be read: say nothing about it this time
       const row = link.closest('tr');
       const day = row && ([...row.cells].map((c) => squash(c.textContent)).find((x) => /^\d{4}-\d{2}-\d{2}$/.test(x)) || '');
       const time = entryTime({ squad: e.squad || '', starts: e.starts, ends: e.ends, day });
@@ -2495,28 +2514,73 @@ function upcomingEvents(panel) {
         details: [[e.div, e.cls].filter(Boolean).join(' / '), e.squad, `${location.origin}/${link.pathname.split('/')[1]}/register`].filter(Boolean).join('\n'), link };
     }).filter(Boolean);
     if (!events.length) return;
-    events.forEach((e) => {
-      const a = document.createElement('a');
-      a.className = 'psp-ev-cal';
-      a.href = googleCalendarUrl(e);
-      a.target = '_blank';
-      a.rel = 'noopener noreferrer';
-      a.textContent = '📅';
-      const when = e.start.toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric', ...(e.allDay ? {} : { hour: 'numeric', minute: '2-digit' }) });
-      a.title = `Add to Google Calendar: ${when}${e.allDay ? '' : ' (2 h unless the match says otherwise)'}`;
-      a.setAttribute('aria-label', a.title);
-      const row = shown.find(([l]) => l === e.link);
-      (row[2] || row[1] || e.link).after(a);
-      row[3] = a;
-    });
-    const heading = panel.querySelector('.panel-heading h4') || panel.querySelector('.panel-heading');
+    const listed = new Set(links.map((a) => shortHash(a.pathname)));
+
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'btn btn-default btn-xs pull-right psp-ev-ics';
-    button.textContent = 'Calendar file (.ics)';
-    button.title = `Download all ${events.length} entries as one calendar file (Apple Calendar, Outlook, Google Calendar import). Export again after a squad change.`;
-    button.addEventListener('click', () => downloadText('practiscore-matches.ics', 'text/calendar;charset=utf-8', icsFile(events)));
-    heading.append(button);
+    (panel.querySelector('.panel-heading h4') || panel.querySelector('.panel-heading')).append(button);
+    const line = document.createElement('div');
+    line.className = 'psp-ev-msg notranslate';
+    line.setAttribute('role', 'status');
+    table.after(line);
+    let undo = null; // what was remembered before the last click
+
+    function draw() {
+      const c = compareCalendar(events, loadCalendar(), listed);
+      const todo = c.fresh.length + c.changed.length;
+      button.textContent = !todo ? '✓ All in calendar'
+        : c.fresh.length === events.length ? `Add all to calendar (${todo})`
+          : [c.fresh.length && `Add ${c.fresh.length} new`, c.changed.length && `Update ${c.changed.length} changed`].filter(Boolean).join(' + ') + ' in calendar';
+      button.title = todo ? 'One file with every entry that is not in your calendar yet. A squad time counts as two hours.' : 'Every entry was added. Click for more.';
+      events.forEach((e) => {
+        const row = shown.find(([l]) => l === e.link);
+        if (row[3]) row[3].remove();
+        row[3] = null;
+        const state = c.known.includes(e) ? ['✓', 'In your calendar'] : c.changed.includes(e) ? ['changed', 'Different from what is in your calendar. Click the button to update it.'] : null;
+        if (!state) return;
+        const mark = document.createElement('span');
+        mark.className = 'psp-ev-cal';
+        [mark.textContent, mark.title] = state;
+        (row[2] || row[1] || e.link).after(mark);
+        row[3] = mark;
+      });
+      align();
+      return c;
+    }
+    function say(text, ...actions) {
+      line.replaceChildren(...(text ? [text] : []), ...actions.flatMap(([label, act]) => {
+        const el = document.createElement(typeof act === 'string' ? 'a' : 'button');
+        el.textContent = label;
+        if (typeof act === 'string') Object.assign(el, { href: act, target: '_blank', rel: 'noopener noreferrer' });
+        else { el.type = 'button'; el.className = 'btn btn-default btn-xs'; el.addEventListener('click', act); }
+        return [' ', el];
+      }));
+    }
+    const goneText = (gone) => (gone.length ? ` No longer in your list, delete by hand: ${gone.map((x) => `${x.title} (${String(x.start).slice(0, 10)})`).join(', ')}.` : '');
+    const forgetGone = (gone) => (gone.length ? [['Done', () => { const all = loadCalendar(); gone.forEach((x) => delete all[x.uid]); store.set(calendarKey(), all); draw(); say(''); }]] : []);
+
+    function download(list) {
+      const all = loadCalendar();
+      undo = JSON.parse(JSON.stringify(all));
+      const file = list.map((e) => ({ ...e, seq: all[e.uid] ? (all[e.uid].seq || 0) + 1 : 0 }));
+      downloadText('practiscore-matches.ics', 'text/calendar;charset=utf-8', icsFile(file));
+      Object.keys(all).forEach((uid) => { if (!(Date.parse(all[uid].start) > Date.now() - 30 * 864e5)) delete all[uid]; }); // matches of long ago
+      file.forEach((e) => { all[e.uid] = { print: eventPrint(e), seq: e.seq, title: e.title, start: `${calDay(e.start).replace(/(\d{4})(\d\d)/, '$1-$2-')}T00:00` }; });
+      store.set(calendarKey(), all);
+      draw();
+      say(`${list.length} ${list.length === 1 ? 'event' : 'events'} in practiscore-matches.ics. Open the file to add ${list.length === 1 ? 'it' : 'them all'}. Google Calendar:`,
+        ['choose the file on its import page', 'https://calendar.google.com/calendar/r/settings/export'], ['Not added? Undo', () => { store.set(calendarKey(), undo); draw(); say(''); }]);
+    }
+    button.addEventListener('click', () => {
+      const c = compareCalendar(events, loadCalendar(), listed);
+      const todo = [...c.fresh, ...c.changed];
+      if (todo.length) { download(todo); return; }
+      say(`All ${events.length} are in your calendar.${goneText(c.gone)}`, ...forgetGone(c.gone), ['Download again', () => download(events)]);
+    });
+    window.addEventListener('storage', (e) => { if (e.key === 'psplus_' + calendarKey()) draw(); }); // clicked in another tab
+    const first = draw();
+    if (first.gone.length) say(goneText(first.gone).trim(), ...forgetGone(first.gone));
   }
 }
 
