@@ -2,8 +2,8 @@
 // @name         PractiScore Plus
 // @namespace    https://github.com/naixian/ps-plus
 // @license      GPL-3.0-or-later
-// @version      0.3.6
-// @description  Makes PractiScore result and squadding pages easier to read. Results: data bars, hidden empty columns, highlight yourself, USPSA / IDPA / IPSC / SCSA / Time Plus detection, Division and Class chips, a % range slider, rank chart with hit distribution, Stage heat map and personal Stage trend. Squadding and your registration page: Division and Class of every shooter, counts, squad suggestions, friends, open-slot watch and highlighting. No third-party requests.
+// @version      0.4.0
+// @description  Makes PractiScore result and squadding pages easier to read. Results: data bars, highlight yourself, match type detection, Division and Class chips, % range slider, rank chart with hits, instant Stage heat map, personal Stage trend and What if. Squadding and your registration page: Division and Class of every shooter, squad suggestions, friends and open-slot watch. No third-party requests.
 // @match        https://practiscore.com/results/*
 // @match        https://www.practiscore.com/results/*
 // @match        https://practiscore.com/*/squadding
@@ -17,1587 +17,2095 @@
 // @updateURL https://update.greasyfork.org/scripts/598787/PractiScore%20Plus.meta.js
 // ==/UserScript==
 
-/* PractiScore Plus — squadding page module
- * Reads the Division / Class that the site puts in each name's tooltip
- * ("Name (Division / Class)"), shows it after every name, and adds a summary panel,
- * squad suggestions, friends, open-slot watching and highlighting.
- * Also runs on your registration page, where "Name - Division / Class" is shown with the same tag.
- */
 (() => {
-  'use strict';
-  if (window.top !== window.self) return;
-  // Two kinds of page: the public squadding page and your own registration page
-  // (practiscore.com/<match>/shooter/<id>), where you can self-squad.
-  const PAGE = /\/squadding\/?$/i.test(location.pathname) ? 'squadding'
-    : /^\/[^/]+\/shooter\/[^/]+\/?$/i.test(location.pathname) ? 'register' : '';
-  if (!PAGE) return;
-  const SLUG = location.pathname.split('/')[1] || ''; // match slug, shared by both pages
 
-  // ---------- Helpers ----------
-  const LS = {
-    get(k, d) { try { const v = localStorage.getItem('psplus_' + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
-    set(k, v) { try { localStorage.setItem('psplus_' + k, JSON.stringify(v)); } catch (e) { /* ignore */ } },
+'use strict';
+
+
+// ---------- Core: storage, escaping, class order, colors, shared panel CSS ----------
+function makeStore(area) {
+  return {
+    get(key, fallback = null) {
+      try {
+        const raw = area().getItem('psplus_' + key);
+        return raw === null ? fallback : JSON.parse(raw);
+      } catch (e) { return fallback; }
+    },
+    set(key, value) {
+      try { area().setItem('psplus_' + key, JSON.stringify(value)); } catch (e) { /* private mode or full */ }
+    },
   };
-  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  // Match name shared with the results pages (used to carry the start Stage over)
-  const matchKey = (t) => String(t || '').replace(/\s*\|\s*PractiScore.*$/i, '').replace(/\s+squadding\s*$/i, '').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+const store = makeStore(() => localStorage);
+const session = makeStore(() => sessionStorage);
 
-  const CLASS_ORDER = ['GM', 'G', 'M', 'A', 'B', 'C', 'D', 'U', 'X', 'MA', 'EX', 'SS', 'NV', 'UN', 'NOV'];
-  const CLASS_SET = new Set(CLASS_ORDER);
-  // Skill level for suggestions (higher = stronger). U / X / unknown are left out.
-  const LEVEL = { GM: 7, G: 7, M: 6, A: 5, B: 4, C: 3, D: 2, MA: 6, EX: 5, SS: 4, MM: 3, NV: 2 };
+const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ESC[c]);
+
+function debounce(fn, ms) {
+  let timer = 0;
+  return (...args) => { clearTimeout(timer); timer = setTimeout(() => fn(...args), ms); };
+}
+
+// Match name shared by the squadding page and the results page (carries the start Stage over)
+const matchNameKey = (title) => String(title || '')
+  .replace(/\s*\|\s*PractiScore.*$/i, '').replace(/\s+squadding\s*$/i, '').replace(/\s+/g, ' ').trim().toLowerCase();
+
+// "I am": name fragments in any order ("zheng nathan"), several names with commas, or a member number
+function meMatcher(query) {
+  const names = String(query || '').toLowerCase().split(/[,，]/).map((q) => q.trim()).filter(Boolean);
+  const test = (name, mem) => {
+    const n = name.toLowerCase();
+    return names.some((q) => q === String(mem || '').toLowerCase() || q.split(/\s+/).every((w) => n.includes(w)));
+  };
+  test.exact = (name) => names.includes(name.toLowerCase());
+  return test;
+}
+
+// Built-in Class order, strongest first. Used when the match does not state its own order.
+const CLASS_ORDER = ['GM', 'G', 'M', 'A', 'B', 'C', 'D', 'U', 'DM', 'MA', 'EX', 'SS', 'MM', 'NV', 'NOV', 'UN', 'X'];
+const CLASS_TIPS = {
+  GM: 'Grandmaster', G: 'Grandmaster', M: 'Master', U: 'Unclassified',
+  DM: 'Distinguished Master', MA: 'Master', EX: 'Expert', SS: 'Sharpshooter', MM: 'Marksman', NV: 'Novice', NOV: 'Novice', UN: 'Unclassified',
+};
+const CLASS_LEVEL = { GM: 7, G: 7, DM: 7, M: 6, MA: 6, A: 5, EX: 5, B: 4, SS: 4, C: 3, MM: 3, D: 2, NV: 2, NOV: 2 };
+const normClass = (c) => String(c || '').trim().toUpperCase();
+function classRank(c) {
+  const k = normClass(c);
+  if (!k || k === '—') return 999;
+  const i = CLASS_ORDER.indexOf(k);
+  return i === -1 ? 500 : i;
+}
+const isClassToken = (s) => CLASS_ORDER.includes(normClass(s));
+const classLevel = (c) => CLASS_LEVEL[normClass(c)];
+
+const DIV_ABBR = {
+  'limited optics': 'LO', 'carry optics': 'CO', production: 'PROD', limited: 'LIM', 'limited 10': 'L10',
+  open: 'OPEN', pcc: 'PCC', 'pistol caliber carbine': 'PCC', 'single stack': 'SS', revolver: 'REV', 'production optics': 'PO',
+  standard: 'STD', classic: 'CLS', modified: 'MOD', 'standard manual': 'SM', 'open semi-auto': 'OSA',
+};
+function divAbbr(name) {
+  const d = String(name || '').trim();
+  return DIV_ABBR[d.toLowerCase()] || (d.length <= 5 ? d.toUpperCase() : d.split(/\s+/).map((w) => w[0]).join('').toUpperCase());
+}
+
+// White text on any of these is at least 4.5:1
+const DIV_COLORS = ['#2563eb', '#15803d', '#b45309', '#9333ea', '#dc2626', '#0e7490', '#be185d', '#4d7c0f', '#4b5563', '#6d28d9'];
+const CLASS_COLORS = {
+  GM: '#7c2d12', G: '#7c2d12', DM: '#7c2d12', M: '#c2410c', MA: '#c2410c', A: '#2563eb', EX: '#2563eb', B: '#0891b2', SS: '#0891b2',
+  C: '#16a34a', MM: '#16a34a', D: '#84cc16', NV: '#84cc16', NOV: '#84cc16', U: '#9ca3af', UN: '#9ca3af', X: '#6b7280',
+};
+const classColor = (c) => CLASS_COLORS[normClass(c)] || '#cbd5e1';
+
+// Both panels live in a Shadow DOM, so the site's CSS cannot reach them
+const UI_BASE_CSS = `
+:host{all:initial;display:block;margin:10px 0;clear:both;color-scheme:light;
+  --ink:#1f2937;--muted:#4b5563;--line:#d6dbe3;--ctl:#858e9c;--brand:#1d4ed8;--tint:#e8effe;--bar:#93c5fd;--track:#eef2f7;
+  --soft:#f8fafc;--hit:#fef9c3;--up:#15803d;--down:#b91c1c;
+  --tap:26px}
+*{box-sizing:border-box}
+[hidden]{display:none !important}
+.panel{container-type:inline-size;width:100%;font:13px/1.4 -apple-system,"Segoe UI",Roboto,sans-serif;color:var(--ink);background:#fff;border:1px solid var(--line);border-radius:6px;padding:10px 12px;text-align:left}
+:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
+
+/* controls */
+.btn,.chip{font:inherit;min-height:var(--tap);border:1px solid var(--ctl);background:var(--soft);border-radius:999px;padding:1px 10px;cursor:pointer;color:var(--ink);white-space:nowrap}
+input,select{font:inherit;color:var(--ink);background:#fff;min-height:var(--tap);border:1px solid var(--ctl);border-radius:4px;padding:2px 6px}
+input[type=text]{width:150px}
+input[type=checkbox]{min-height:0;width:15px;height:15px;margin:0;accent-color:var(--brand)}
+input.bad{border-color:var(--down)}
+label{display:inline-flex;gap:5px;align-items:center;min-height:var(--tap);cursor:pointer}
+@media (hover:hover){.btn:not(.on):hover,.chip:not(.on):hover{border-color:var(--brand);color:var(--brand)}}
+.bar{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center}
+.brand{font-weight:700;color:var(--brand)}
+.type{font-size:11px;color:var(--brand);background:var(--tint);border-radius:999px;padding:0 8px}
+.type:empty{display:none}
+.end{margin-left:auto;display:flex;gap:6px}
+.chips{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+#picks{gap:8px 16px}
+.chips>span:not(.chips){color:var(--muted);margin-right:2px}
+.chip.on,.btn.on{background:var(--brand);border-color:var(--brand);color:#fff}
+
+.note{color:var(--muted);margin:4px 0}
+@media (pointer:coarse){
+  :host{--tap:34px}
+  input[type=text],input[type=number],select{font-size:16px}
+  input[type=checkbox]{width:18px;height:18px}
+}
+`;
+
+// ---------- Match model: everything is computed from the data the page already holds ----------
+// results[0] = Match, results[1..N] = the Stages that are not deleted. No DOM and no network here.
+const LOWER_WINS = { timeplus: true, idpa: true, sc: true, scsa: true, uspsa_p: false, timeplus_p: false };
+
+function toNum(v) {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  const n = parseFloat(String(v == null ? '' : v).replace(/[^0-9.\-]/g, ''));
+  return Number.isFinite(n) ? n : 0;
+}
+
+function parseCats(v) {
+  let list = v;
+  if (typeof v === 'string') {
+    const s = v.trim();
+    if (!s) return [];
+    try { list = JSON.parse(s); } catch (e) { list = s.replace(/[[\]"]/g, '').split(','); }
+  }
+  return Array.isArray(list) ? list.map((x) => String(x).trim()).filter(Boolean) : [];
+}
+
+function buildModel(matchDef, scores, results) {
+  try {
+    if (!matchDef || !Array.isArray(results) || !Array.isArray(results[0]) || !Array.isArray(matchDef.match_shooters)) return null;
+    const type = String(matchDef.match_type || '');
+    const shooters = new Map();
+    matchDef.match_shooters.forEach((s) => {
+      if (!s || s.sh_uid == null) return;
+      const alias = matchDef.match_subtype === 'sass' && s.sh_al;
+      shooters.set(String(s.sh_uid), {
+        id: String(s.sh_uid),
+        name: String(alias || `${s.sh_fn || ''} ${s.sh_ln || ''}`).replace(/\s+/g, ' ').trim(),
+        mem: String(s.sh_id || '').trim(),
+        div: String(s.sh_dvp || ''),
+        cls: String(s.sh_grd || ''),
+        cats: parseCats(s.sh_ctgs),
+        pf: String(s.sh_pf || '').toUpperCase(),
+        squad: s.sh_sqd == null ? '' : String(s.sh_sqd),
+        dq: !!s.sh_dq,
+      });
+    });
+
+    const stages = [];
+    let level = 0;
+    (matchDef.match_stages || []).forEach((st) => {
+      if (!st || st.stage_deleted) return; // deleted Stages have no entry in results
+      level += 1;
+      if (!Array.isArray(results[level])) return;
+      stages.push({
+        level,
+        n: st.stage_number || level,
+        name: String(st.stage_name || ''),
+        code: st.stage_classifier ? String(st.stage_classifiercode || '') : '',
+        uuid: st.stage_uuid,
+        chrono: /chrono/i.test(st.stage_scoretype || ''),
+      });
+    });
+
+    const lower = type in LOWER_WINS ? LOWER_WINS[type] : inferLower(results[0]);
+    const rows = [];
+    [{ level: 0 }].concat(stages).forEach((st) => {
+      rows[st.level] = readLevel(results[st.level], shooters, lower, st);
+    });
+    if (!rows[0].size) return null;
+    const model = { type, sub: String(matchDef.match_subtype || ''), lower, stages, shooters, rows, additive: false, cache: new Map() };
+    model.additive = isAdditive(model);
+    return model;
+  } catch (e) { return null; } // an unknown data shape must never break the page
+}
+
+// Unknown sports: does the winner have the smaller result?
+function inferLower(rows) {
+  const ranked = (rows || []).filter((r) => r && toNum(r.rankCombined) > 0 && toNum(r.resultCombined) > 0)
+    .sort((a, b) => toNum(a.rankCombined) - toNum(b.rankCombined));
+  const best = ranked.length ? toNum(ranked[0].resultCombined) : 0;
+  return ranked.filter((r) => toNum(r.resultCombined) > best).length * 2 > ranked.length - 1; // most, not all: someone may have missed a Stage
+}
+
+const given = (v) => (v == null || v === '' ? NaN : toNum(v)); // NaN = the site gave no value
+
+function readLevel(list, shooters, lower, stage) {
+  const out = new Map();
+  (list || []).forEach((r) => {
+    const id = r && String(r.shooterId);
+    const s = shooters.get(id);
+    if (!s) return;
+    const d = r.details || {};
+    const hits = {
+      A: toNum(d.A), C: toNum(d.C), D: toNum(d.D), M: toNum(d.M), NS: toNum(d.NS), NPM: toNum(d.NPM), Proc: toNum(d.P != null ? d.P : d.Proc),
+    };
+    const resAll = toNum(r.resultCombined != null ? r.resultCombined : r.result);
+    const resDiv = toNum(r.result != null ? r.result : r.resultCombined);
+    const hf = toNum(d.HF);
+    const time = toNum(d.Time != null ? d.Time : d.TotalTime);
+    const shot = !stage.chrono && (time > 0 || hf > 0 || resAll > 0 || Object.values(hits).some((n) => n > 0));
+    out.set(id, {
+      id,
+      pctDiv: given(r.percent),
+      pctAll: given(r.percentCombined),
+      resDiv,
+      resAll,
+      rankDiv: s.dq ? null : toNum(r.rank) || null,
+      rankAll: s.dq ? null : toNum(r.rankCombined) || null,
+      hf,
+      time,
+      pts: rawPoints(s, hits, toNum(d.B), hf, time),
+      hits,
+      extra: penaltyText(d),
+      shot,
+    });
+  });
+  fillPercents(out, shooters, lower);
+  shooters.forEach((s) => { // the site lists DQs that are missing from the results
+    if (s.dq && !out.has(s.id)) {
+      out.set(s.id, {
+        id: s.id, pctDiv: 0, pctAll: 0, resDiv: 0, resAll: 0, rankDiv: null, rankAll: null, hf: 0, time: 0, pts: 0,
+        hits: { A: 0, C: 0, D: 0, M: 0, NS: 0, NPM: 0, Proc: 0 }, extra: '', shot: false,
+      });
+    }
+  });
+  return out;
+}
+
+// Time sports: "PD 12 · Pen 5.00", or on a Time Plus Stage every penalty by name
+function penaltyText(d) {
+  return Object.keys(d).filter((k) => !/^(Total)?Time$|^Final$|^HF$|^S\d+$/i.test(k) && toNum(d[k]) > 0)
+    .slice(0, 4).map((k) => `${k} ${d[k]}`).join(' · ');
+}
+
+function rawPoints(s, h, b, hf, time) {
+  if (hf > 0 && time > 0) return Math.round(hf * time); // also right when extra penalties apply
+  const major = s.pf === 'MAJOR';
+  const p = 5 * h.A + (major ? 4 : 3) * (h.C + b) + (major ? 2 : 1) * h.D - 10 * (h.M + h.NS + h.Proc);
+  return Math.max(0, p);
+}
+
+// Derive % only where the site did not give one
+function fillPercents(map, shooters, lower) {
+  const rows = [...map.values()];
+  if (!rows.some((r) => Number.isNaN(r.pctDiv) || Number.isNaN(r.pctAll))) return;
+  const best = {};
+  const better = (key, v) => {
+    if (v > 0 && (!(key in best) || (lower ? v < best[key] : v > best[key]))) best[key] = v;
+  };
+  rows.forEach((r) => {
+    const s = shooters.get(r.id);
+    if (s.dq) return;
+    better('all', r.resAll);
+    better('div:' + s.div, r.resDiv);
+  });
+  const pct = (v, b) => (v > 0 && b > 0 ? (lower ? b / v : v / b) * 100 : 0);
+  rows.forEach((r) => {
+    if (Number.isNaN(r.pctAll)) r.pctAll = pct(r.resAll, best.all);
+    if (Number.isNaN(r.pctDiv)) r.pctDiv = pct(r.resDiv, best['div:' + shooters.get(r.id).div]);
+  });
+}
+
+function isAdditive(model) {
+  let ok = 0;
+  let all = 0;
+  model.rows[0].forEach((r) => {
+    if (!r.shot || model.shooters.get(r.id).dq) return;
+    const sum = model.stages.reduce((t, st) => t + ((model.rows[st.level].get(r.id) || {}).resAll || 0), 0);
+    all += 1;
+    if (Math.abs(sum - r.resAll) <= 0.02 * (model.stages.length + 1)) ok += 1;
+  });
+  return all > 0 && ok / all >= 0.5;
+}
+
+// div '' = the whole field
+const pctOf = (row, div) => (div ? row.pctDiv : row.pctAll);
+const resOf = (row, div) => (div ? row.resDiv : row.resAll);
+const rankOf = (row, div) => (div ? row.rankDiv : row.rankAll);
+
+function inScope(s, scope) {
+  const { div = '', cls = '', cat = '' } = scope || {};
+  return (!div || s.div === div) && (!cls || s.cls === cls) && (!cat || s.cats.includes(cat));
+}
+
+function cached(model, key, make) {
+  if (!model.cache.has(key)) model.cache.set(key, make());
+  return model.cache.get(key);
+}
+
+// Best values of one Division (or the whole field) on one Stage
+function stageBest(model, level, div) {
+  return cached(model, `best|${level}|${div}`, () => {
+    const best = { hf: 0, time: 0, pct: 0 };
+    model.rows[level].forEach((r) => {
+      const s = model.shooters.get(r.id);
+      if (!r.shot || s.dq || (div && s.div !== div)) return;
+      best.hf = Math.max(best.hf, r.hf);
+      best.pct = Math.max(best.pct, r.pctAll);
+      if (r.resAll > 0 && (!best.time || r.resAll < best.time)) best.time = r.resAll;
+    });
+    return best;
+  });
+}
+
+function stagePct(model, id, level, div) {
+  const r = model.rows[level] && model.rows[level].get(id);
+  if (!r || !r.shot) return null;
+  if (!div || model.shooters.get(id).div === div) return pctOf(r, div);
+  // Someone from another Division: scale against this Division's best, so it can pass 100
+  const best = stageBest(model, level, div);
+  if (best.hf > 0) return (r.hf / best.hf) * 100;
+  if (model.lower) return best.time > 0 && r.resAll > 0 ? (best.time / r.resAll) * 100 : null;
+  return best.pct > 0 ? (r.pctAll / best.pct) * 100 : null;
+}
+
+function averages(model, ids, div) {
+  return model.stages.map((st) => {
+    let sum = 0;
+    let n = 0;
+    ids.forEach((id) => {
+      const s = model.shooters.get(id);
+      const v = s && !s.dq ? stagePct(model, id, st.level, div) : null;
+      if (v !== null) { sum += v; n += 1; }
+    });
+    return n ? sum / n : null;
+  });
+}
+
+// ---------- Real shooting order, from the time stamps of the scores ----------
+function timeline(model, scores) {
+  return cached(model, 'timeline', () => {
+    const levelOf = new Map(model.stages.filter((st) => !st.chrono).map((st) => [st.uuid, st.level]));
+    const byShooter = new Map();
+    ((scores && scores.match_scores) || []).forEach((st) => {
+      const level = levelOf.get(st.stage_uuid);
+      if (level === undefined) return;
+      (st.stage_stagescores || []).forEach((x) => {
+        const id = String(x.shtr);
+        if (!x.mod || !model.shooters.has(id)) return;
+        if (!byShooter.has(id)) byShooter.set(id, []);
+        const list = byShooter.get(id);
+        if (!list.some((y) => y[1] === level)) list.push([String(x.mod), level]); // a double entry counts once
+      });
+    });
+    const squads = new Map();
+    model.shooters.forEach((s) => {
+      const list = byShooter.get(s.id);
+      if (!list || !s.squad) return;
+      if (!squads.has(s.squad)) squads.set(s.squad, { size: 0, full: [] });
+      const q = squads.get(s.squad);
+      q.size += 1;
+      if (list.length === levelOf.size) q.full.push(list.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)).map((x) => x[1]));
+    });
+    return squads;
+  });
+}
+
+function mostCommon(list) {
+  const count = new Map();
+  let top = null;
+  list.forEach((k) => {
+    count.set(k, (count.get(k) || 0) + 1);
+    if (top === null || count.get(k) > count.get(top)) top = k;
+  });
+  return { key: top, n: top === null ? 0 : count.get(top) };
+}
+
+// A late score edit moves one shooter's time stamp, so the squad decides by majority
+function squadOrder(model, scores, squad) {
+  const q = timeline(model, scores).get(String(squad));
+  if (!q || !q.full.length || (q.full.length < 3 && q.full.length < q.size)) return null;
+  const first = mostCommon(q.full.map((o) => o[0]));
+  if (first.n * 2 <= q.full.length) return null;
+  return mostCommon(q.full.filter((o) => o[0] === first.key).map((o) => o.join(','))).key.split(',').map(Number);
+}
+
+function shotOrder(model, order, startLevel) {
+  const list = model.stages;
+  if (order && order.length && (startLevel == null || order[0] === startLevel)) {
+    const seq = order.map((l) => list.find((st) => st.level === l)).filter(Boolean);
+    return seq.concat(list.filter((st) => !seq.includes(st)));
+  }
+  const i = startLevel == null ? 0 : list.findIndex((st) => st.level === startLevel);
+  return i > 0 ? list.slice(i).concat(list.slice(0, i)) : list.slice();
+}
+
+// ---------- What if ----------
+function whatIfMode(model) {
+  // Results can be posted during the match: skip Stages nobody has shot yet
+  const scored = model.stages.filter((st) => !st.chrono && [...model.rows[st.level].values()].some((r) => r.shot));
+  const every = (test) => scored.length > 0 && scored.every((st) => [...model.rows[st.level].values()].some(test));
+  if (model.lower) return every((r) => r.resAll > 0) ? 'time' : null;
+  return every((r) => r.hf > 0 && r.resAll > 0) ? 'hf' : null;
+}
+
+// Starts from the official match result and adds the change of every edited Stage. Without edits the
+// ranks are therefore the official ones, and match-level penalties are kept.
+function whatIf(model, id, edits, scope) {
+  const mode = whatIfMode(model);
+  const div = (scope && scope.div) || '';
+  const me = model.shooters.get(id);
+  if (!mode || !me || me.dq || !model.rows[0].has(id) || (div && me.div !== div)) return null;
+
+  // Scoring group: the whole Division or the whole field. A Class filter only decides who is listed.
+  const group = [];
+  model.rows[0].forEach((r) => {
+    const s = model.shooters.get(r.id);
+    if (s.dq || (div && s.div !== div)) return;
+    group.push({ id: r.id, name: s.name, div: s.div, old: resOf(r, div), delta: 0, pct0: pctOf(r, div), rank0: rankOf(r, div) || Infinity, last: false });
+  });
+  const byRank = (a, b) => a.rank0 - b.rank0 || (model.lower ? a.old - b.old : b.old - a.old);
+  group.sort(byRank);
+  if (model.lower) { // someone below a larger total has not finished the match: keep them last
+    let max = 0;
+    group.forEach((x) => { if (x.old < max - 0.005 || !(x.old > 0)) x.last = true; else max = Math.max(max, x.old); });
+  }
+  group.forEach((x, i) => { x.i = i; });
+  const byId = new Map(group.map((x) => [x.id, x]));
+
+  const stage = {};
+  model.stages.forEach((st) => {
+    const e = edits && edits[st.level];
+    if (!e || st.chrono) return;
+    const had = model.rows[st.level].get(id);
+    const mine = had && had.shot ? had : null; // a Stage that was not shot can be filled in too
+    const rows = group.map((x) => model.rows[st.level].get(x.id)).filter((r) => r && r.shot);
+    const val = mode === 'hf' ? (r) => r.hf : (r) => r.resAll;
+    const others = rows.filter((r) => r.id !== id);
+    const top = (list) => list.reduce((b, v) => (v > 0 && (!b || (model.lower ? v < b : v > b)) ? v : b), 0);
+    let now;
+    if (mode === 'hf') {
+      if (!(e.pts >= 0) || !(e.time > 0) || !Number.isFinite(e.pts / e.time) || e.time === Infinity) return;
+      now = Math.round((e.pts / e.time) * 1e4) / 1e4; // official hit factors have 4 decimals
+    } else {
+      if (!(e.final > 0) || e.final === Infinity) return;
+      now = e.final;
+    }
+    const oldBest = top(rows.map(val));
+    const newBest = top(others.map(val).concat(now));
+    if (mode === 'hf') {
+      const max = Math.max(0, ...rows.map((r) => resOf(r, div))); // the Stage winner earns the Stage's full points
+      byId.get(id).delta += (newBest > 0 ? (now / newBest) * max : 0) - (mine ? resOf(mine, div) : 0);
+      if (oldBest > 0 && newBest > 0 && newBest !== oldBest) {
+        others.forEach((r) => { byId.get(r.id).delta += resOf(r, div) * (oldBest / newBest - 1); });
+      }
+    } else {
+      byId.get(id).delta += now - (mine ? mine.resAll : 0);
+    }
+    const pct = (v, b) => (v > 0 && b > 0 ? (model.lower ? b / v : v / b) * 100 : 0);
+    const listed = others.filter((r) => inScope(model.shooters.get(r.id), scope));
+    const rank = (v) => 1 + listed.filter((r) => val(r) > 0 && (model.lower ? val(r) < v : val(r) > v)).length;
+    stage[st.level] = {
+      before: mine ? { pct: pct(val(mine), oldBest), rank: rank(val(mine)) } : null,
+      after: { pct: pct(now, newBest), rank: rank(now) },
+      n: listed.length + 1,
+    };
+  });
+
+  const edited = Object.keys(stage).length > 0;
+  const self = byId.get(id);
+  if (self.last && edited) { // every Stage has a time now: ranked with the finishers
+    self.last = !model.stages.every((st) => st.chrono || stage[st.level] || (model.rows[st.level].get(id) || {}).shot);
+  }
+  group.forEach((x) => { x.total = Math.max(0, x.old + x.delta); });
+  const after = edited
+    ? group.slice().sort((a, b) => (a.last - b.last) || (model.lower ? a.total - b.total : b.total - a.total) || a.i - b.i)
+    : group;
+  const best = after.length ? after[0].total : 0;
+  const pctNow = (x) => {
+    if (!edited) return x.pct0;
+    if (!(x.total > 0) || !(best > 0) || x.last) return 0;
+    return (model.lower ? best / x.total : x.total / best) * 100;
+  };
+  const listed = (x) => x.id === id || inScope(model.shooters.get(x.id), scope);
+  // Equal results share a rank, like on the site
+  const ranks = (arr, same) => {
+    const out = new Map();
+    arr.forEach((x, i) => out.set(x.id, i && same(x, arr[i - 1]) ? out.get(arr[i - 1].id) : i + 1));
+    return out;
+  };
+  const was = ranks(group.filter(listed), (x, y) => x.rank0 === y.rank0 && x.old === y.old);
+  const shown = after.filter(listed);
+  const now = edited ? ranks(shown, (x, y) => x.last === y.last && Math.abs(x.total - y.total) < 1e-9) : was;
+  const list = shown.map((x) => ({ id: x.id, name: x.name, div: x.div, rank: now.get(x.id), was: was.get(x.id), total: x.total, pct: pctNow(x) }));
+  const mineNow = list.find((x) => x.id === id);
+  return {
+    before: { rank: was.get(id), pct: self.pct0, total: self.old },
+    after: { rank: mineNow.rank, pct: mineNow.pct, total: mineNow.total },
+    n: list.length,
+    list,
+    stage,
+  };
+}
+
+// ---------- Results panel CSS ----------
+const RESULTS_CSS = `
+/* % range: margin keeps the handles off "%" and the value */
+.range{display:flex;align-items:center;gap:4px}
+.range .trk{position:relative;width:180px;height:26px;margin:0 10px;touch-action:pan-y;cursor:pointer}
+.range .trk::before,.range .fill{content:"";position:absolute;top:11px;height:4px;border-radius:2px}
+.range .trk::before{left:0;right:0;background:var(--ctl)}
+.range .fill{background:var(--brand)}
+.range .th{position:absolute;top:4px;width:18px;height:18px;margin-left:-9px;border-radius:50%;background:#fff;border:2px solid var(--brand);cursor:grab}
+.range .th::after{content:"";position:absolute;inset:-6px}
+.range .th:focus-visible{outline-offset:1px;z-index:3}
+.range.top .lo{z-index:2}
+.range .val{min-width:78px;color:var(--muted);font-variant-numeric:tabular-nums}
+.range.on .val{color:var(--brand);font-weight:600}
+
+/* tabs + scope */
+.tabs{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:10px 0 8px;border-top:1px solid var(--line);padding-top:8px}
+.tabs [role=tablist]{display:flex;gap:6px}
+.tabs .btn{border-radius:4px}
+.scope{margin-left:auto;color:var(--ink);font-size:12px;font-weight:600}
+.scope small{font-size:12px;font-weight:400;color:var(--muted)}
+.ctl{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;margin:4px 0;color:var(--muted)}
+.ctl select{max-width:240px}
+.legend{display:flex;flex-wrap:wrap;gap:4px 12px;margin:2px 0 6px;color:var(--muted);font-size:12px}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px;vertical-align:-1px}
+.legend svg{width:24px;height:8px;margin-right:5px;vertical-align:1px}
+
+/* Rank + hits */
+.row{display:grid;grid-template-columns:28px 210px minmax(140px,1fr) minmax(180px,1fr);gap:2px 8px;align-items:center;padding:2px 4px;border-radius:4px}
+.row.nohits{grid-template-columns:28px 210px minmax(140px,1fr) 150px}
+.row.me{background:var(--hit);box-shadow:inset 3px 0 var(--brand)}
+.row .r{color:var(--muted);text-align:right;font-variant-numeric:tabular-nums}
+.row .n{display:flex;align-items:baseline;gap:6px;min-width:0}
+.row .nn{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row .n small{flex:none;font-size:11px;color:var(--muted)}
+.pb{position:relative;display:block;height:18px;background:var(--track);border-radius:3px;overflow:hidden}
+.pb u{position:absolute;inset:0 auto 0 0;background:var(--bar);box-shadow:inset 0 -2px var(--brand)}
+.pb b{position:relative;display:block;line-height:16px;white-space:nowrap;padding-left:6px;font-weight:600;color:var(--ink);font-variant-numeric:tabular-nums}
+.hb{display:flex;gap:1px;height:10px;border-radius:3px;overflow:hidden}
+.hb i{display:block;height:100%;min-width:2px}
+.hs{color:var(--muted);font-size:11px}
+#more{margin-top:6px}
+.slim{display:none}
+
+/* Stage heat map: the box scrolls both ways, header / names / average stay put */
+.scroll{overflow-x:auto}
+.hscroll{overflow:auto;max-height:min(70vh,620px);width:fit-content;max-width:100%;border:1px solid var(--line);border-radius:4px}
+table.heat{border-collapse:separate;border-spacing:0;font-size:12px;font-variant-numeric:tabular-nums}
+.heat th,.heat td{padding:3px 6px;border:0 solid #e5e7eb;border-width:0 1px 1px 0;text-align:right;white-space:nowrap}
+.heat thead th{position:sticky;top:0;z-index:2;background:#f3f4f6;font-weight:600;text-align:center}
+.heat .nm{position:sticky;left:0;z-index:1;padding-block:0;background:#fff;text-align:left;font-weight:400;border-right-color:var(--ctl)}
+.heat thead .nm,.heat tfoot .nm{z-index:3;background:#f3f4f6;font-weight:600}
+.heat tfoot th,.heat tfoot td{position:sticky;bottom:0;z-index:2;background:#f3f4f6;font-weight:600;border-top-width:1px}
+.heat tr.me .nm{background:var(--hit);font-weight:600;box-shadow:inset 3px 0 var(--brand)}
+.heat .mk{display:inline-block;width:11px;font-style:normal;font-size:9px;text-align:right}
+.nmb{display:block;width:100%;min-height:24px;padding:0;border:0;border-radius:2px;font:inherit;color:inherit;cursor:pointer;background:none;text-align:left;overflow:hidden;text-overflow:ellipsis}
+@media (hover:hover){.nmb:hover{text-decoration:underline}}
+.nmb:focus-visible{outline-offset:-2px}
+
+/* Personal trend: the svg is drawn at its real width, never scaled */
+.chart svg{display:block;max-width:100%}
+.chart text{font-size:11px;fill:var(--muted)}
+.chart text.v{font-weight:600;fill:var(--ink);paint-order:stroke;stroke:#fff;stroke-width:3px;stroke-linejoin:round}
+
+/* What if */
+.wi-grid{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;align-items:center;margin:6px 0}
+.wi-grid input{width:84px}
+.wi-grid .lab{color:var(--muted)}
+.wi-big{font-size:15px;margin:8px 0 4px}
+.wi-big b{font-size:17px}
+.wi-up{color:var(--up);font-weight:700}
+.wi-down{color:var(--down);font-weight:700}
+table.wi-t{border-collapse:collapse;font-size:12px;margin-top:6px;font-variant-numeric:tabular-nums}
+.wi-t th,.wi-t td{padding:3px 10px;border-bottom:1px solid #e5e7eb;text-align:right;white-space:nowrap}
+.wi-t .l{text-align:left}
+.wi-t td.l{max-width:220px;overflow:hidden;text-overflow:ellipsis}
+.wi-t tr.me td{background:var(--hit);font-weight:600}
+.wi-t tr.passed td{color:var(--muted)}
+
+/* touch: bigger targets; 16px in fields stops iOS zooming in on focus */
+@media (pointer:coarse){
+  .chips{gap:6px}
+  .range .trk{height:36px}
+  .range .trk::before,.range .fill{top:16px}
+  .range .th{top:7px;width:22px;height:22px;margin-left:-11px}
+  .range .th::after{inset:-11px}
+  .nmb{min-height:32px}
+}
+
+/* narrow panel (phones, small windows) */
+@container (max-width:640px){
+  .bar{gap:6px 14px}
+  .bar>.iam{flex:1 1 150px;min-width:0}
+  .bar>.iam input{flex:1;width:auto;min-width:0}
+  .range,#picks{flex:1 1 100%;min-width:0}
+  .range .trk{flex:1;width:auto}
+  .range .val{min-width:74px}
+  #picks{order:1;flex-direction:column;flex-wrap:nowrap;align-items:stretch;gap:6px}
+  .end{order:2}
+  .row .n small{display:none}
+  .wi-grid input{width:76px}
+  .row .slim{display:inline}
+  #picks .chips{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;min-width:0;margin:0 -12px 0 -3px;padding:3px 12px 3px 3px}
+  #picks .chips>*{flex:none}
+  .tabs [role=tablist]{width:100%;gap:4px}
+  .tabs [role=tab]{flex:1 1 auto;padding:2px 6px;white-space:normal;line-height:1.2}
+  .scope{margin-left:0}
+  .row,.row.nohits{grid-template-columns:22px minmax(0,1fr) minmax(0,1fr);gap:3px 8px;padding:4px 4px 5px}
+  .row>:nth-child(4){grid-column:2/-1}
+  .heat .nm{max-width:128px}
+  .ctl select{max-width:200px}
+  .wi-t{width:100%}
+  .wi-t th,.wi-t td{padding:3px 5px}
+  .wi-t td.l{max-width:108px}
+}
+@media (forced-colors:active){.pb u,.hb i,.legend i,.heat td,.chip.on,.btn.on{forced-color-adjust:none}}
+`;
+
+// ---------- Results pages ----------
+function resultsModule() {
+  const HIT_COLS = [ // tell apart with red-green color blindness too
+    ['A', '#16a34a'], ['C', '#6ee7b7'], ['D', '#fbbf24'], ['M', '#b91c1c'],
+    ['NS', '#c084fc'], ['NPM', '#6b7280'], ['Proc', '#1d4ed8'],
+  ];
+  const TABS = [['rank', 'Rank + hits'], ['heat', 'Stage heat map'], ['trend', 'Personal trend'], ['whatif', 'What if']];
+  const TOP = 40;
+  const ME_OUT = '__me__'; // "Me" while the current filter does not include you
+
+  const state = {
+    me: String(store.get('me', '') || ''),
+    bars: store.get('bars', true),
+    hideEmpty: store.get('hideEmpty', true),
+    tab: store.get('tab', 'rank'),
+    hideCharts: store.get('hideCharts', false),
+    min: 0, max: 100, // % range
+    showAll: false,
+    trend: null, // shooter id picked in Personal trend
+    start: null, // Stage level picked as the start; null = automatic
+    wi: { who: null, level: null, edits: {} }, // edits[shooter id][Stage level]
+  };
+  if (!TABS.some(([k]) => k === state.tab)) state.tab = 'rank';
+
+  const $ = (q) => document.querySelector(q);
+  const jq = () => window.jQuery;
+
+  // ---------- Page data ----------
+  let model = null;
+  let fromTable = null; // the table a fallback model was read from
+  let source = {}; // which page data the model was built from
+  /* eslint-disable no-undef */
+  function readGlobals() { // the page may declare these with var or let, so use the bare names
+    try {
+      if (typeof matchDef === 'undefined' || typeof results === 'undefined') return null;
+      const size = results ? results.length : 0;
+      if (model && !fromTable && source.results === results && source.size === size) return model; // same data
+      source = { results, size };
+      return buildModel(matchDef, typeof scores === 'undefined' ? null : scores, results);
+    } catch (e) { return null; }
+  }
+  const pageScores = () => { try { return typeof scores === 'undefined' ? null : scores; } catch (e) { return null; } };
+  /* eslint-enable no-undef */
+
+  const optionKey = (sel) => {
+    const s = $(sel);
+    const o = s && s.selectedIndex > 0 ? s.options[s.selectedIndex] : null;
+    return o ? o.getAttribute('key') || o.text.trim() : '';
+  };
+  const readScope = () => ({ div: optionKey('#divisionLevel'), cls: optionKey('#classLevel'), cat: optionKey('#categoryLevel') });
+  const readLevelNo = () => { const s = $('#resultLevel'); return s ? Number(s.value) || 0 : 0; };
+
+  const linkOf = (tr) => tr.querySelector('a.shooterLink[shooterid]');
+  const idOf = (tr) => { const a = linkOf(tr); return a ? a.getAttribute('shooterid') : ''; };
+
+  // Fallback when the page data is missing or has a new shape: use the visible table only.
+  // Rank, chips, bars and the slider keep working; the Stage tabs explain why they cannot.
+  function modelFromTable(t, level, scope) {
+    const heads = [...t.tHead.rows[0].cells].map((c) => c.textContent.trim());
+    const col = (h) => heads.indexOf(h);
+    const shooters = new Map();
+    const rows = new Map();
+    const hasPct = col('%') !== -1;
+    const lower = !hasPct;
+    const resCol = hasPct ? Math.max(col('Pts'), col('Stg Pts')) : col('Final') !== -1 ? col('Final') : col('Time');
+    api.rows().nodes().toArray().forEach((tr, i) => { // all rows, also those the slider hides
+      if (tr.cells.length !== heads.length) return;
+      const get = (h) => (col(h) === -1 ? '' : tr.cells[col(h)].textContent.trim());
+      const m = tr.cells[0].textContent.trim().match(/^(\d+|DQ)-([\s\S]*)$/);
+      const id = idOf(tr) || `row${i}`;
+      tr.dataset.pspId = id;
+      const res = resCol === -1 ? 0 : toNum(tr.cells[resCol].textContent);
+      const pct = hasPct ? toNum(get('%')) : NaN;
+      const rank = m && m[1] !== 'DQ' ? Number(m[1]) : null;
+      shooters.set(id, {
+        id, name: (m ? m[2] : tr.cells[0].textContent).trim(), mem: get('Mem #') || get('USPSA#'), div: get('Div') || scope.div, cls: get('Class'),
+        cats: get('Cats').split(',').map((x) => x.trim()), pf: get('PF').toUpperCase(), squad: '', dq: !!m && m[1] === 'DQ',
+      });
+      rows.set(id, {
+        id, pctDiv: pct, pctAll: pct, resDiv: res, resAll: res, rankDiv: rank, rankAll: rank, hf: toNum(get('HF')), time: toNum(get('Time')), pts: 0,
+        hits: Object.fromEntries(HIT_COLS.map(([k]) => [k, toNum(get(k) || (k === 'Proc' ? get('P') : ''))])), extra: '', shot: true,
+      });
+    });
+    fillPercents(rows, new Map([...shooters].map(([k, s]) => [k, { ...s, div: '' }])), lower);
+    const all = [];
+    all[level] = rows;
+    return { type: '', sub: '', lower, stages: [], shooters, rows: all, additive: false, cache: new Map() };
+  }
+
+  // ---------- "I am" ----------
+  let isMe = meMatcher(state.me);
+  const meTest = (s) => isMe(s.name, s.mem);
+
+  // ---------- Current view ----------
+  let view = null; // { table, level, scope, ids, all, rows }
+  let api = null; // DataTables API of the current table
+
+  function readView() {
+    const table = $('#mainResultsTable');
+    const $j = jq();
+    if (!table || !table.tHead || !table.tBodies[0] || !$j || !$j.fn.dataTable || !$j.fn.dataTable.isDataTable(table)) return null;
+    api = $j(table).DataTable();
+    const level = readLevelNo();
+    const scope = readScope();
+    const real = readGlobals();
+    if (real) { model = real; fromTable = null; } else if (fromTable !== table) { model = modelFromTable(table, level, scope); fromTable = table; }
+    if (!model.rows[level]) return null;
+    const nodes = api.rows({ search: 'applied' }).nodes().toArray();
+    const shown = nodes.map((tr) => ({ tr, id: tr.dataset.pspId || idOf(tr) })).filter((x) => model.rows[level].has(x.id));
+    return { table, level, scope, shown, ids: shown.map((x) => x.id) };
+  }
+
+  const rowAt = (id) => model.rows[view.level].get(id);
+  const nameOf = (id) => model.shooters.get(id).name;
+  const pctNow = (id) => pctOf(rowAt(id), view.scope.div);
+  const narrowed = () => state.min > 0 || state.max < 100 || !!(api && api.search());
+  const classLabel = (c) => `Class ${c}`;
+  const groupName = () => (narrowed() ? 'shooters shown'
+    : [view.scope.div, view.scope.cls && classLabel(view.scope.cls), view.scope.cat].filter(Boolean).join(' · ') || 'all shooters');
+  function scopeHtml() { // what 100% means, and who is listed
+    const { div, cls, cat } = view.scope;
+    const only = [cls && classLabel(cls), cat].filter(Boolean).join(' · ');
+    const stage = (view.level > 0 && state.tab !== 'whatif') || state.tab === 'heat' || state.tab === 'trend' ? ' Stage' : '';
+    return `100% = ${esc(div || 'overall')}${stage} winner${only ? ` <small>· showing ${esc(only)} only</small>` : ''}`;
+  }
+
+  // ---------- % range + exact filters, through the table's own search ----------
+  // The site filters Class by substring ("M" also shows "GM"); this keeps exact matches only.
+  const rowIds = new WeakMap(); // table -> [shooter id by row index]
+  let hooked = false;
+  function hookSearch() {
+    const $j = jq();
+    if (hooked || !$j || !$j.fn.dataTable) return;
+    hooked = true;
+    $j.fn.dataTable.ext.search.push((settings, data, index) => {
+      if (!model || !settings.nTable || settings.nTable.id !== 'mainResultsTable') return true;
+      let ids = rowIds.get(settings.nTable);
+      if (!ids) rowIds.set(settings.nTable, ids = []);
+      if (ids[index] === undefined) { const tr = settings.aoData[index].nTr; ids[index] = tr ? tr.dataset.pspId || idOf(tr) : ''; }
+      const s = model.shooters.get(ids[index]);
+      if (!s) return true; // unknown rows are never hidden
+      const cls = optionKey('#classLevel');
+      const cat = optionKey('#categoryLevel');
+      if ((cls && s.cls !== cls) || (cat && !s.cats.includes(cat))) return false;
+      if (state.min <= 0 && state.max >= 100) return true;
+      const row = model.rows[readLevelNo()] && model.rows[readLevelNo()].get(s.id);
+      if (!row) return true;
+      const p = pctOf(row, optionKey('#divisionLevel'));
+      return p >= state.min - 0.005 && p <= state.max + 0.005;
+    });
+  }
+  const redraw = () => { if (api) try { api.draw(); } catch (e) { /* table was replaced */ } };
+
+  // Site bug: after switching Division with a Class picked, its table holds that Class only,
+  // so another Class (or none) shows nobody else. Ask the site to build the table again.
+  const absent = new Set(); // shooters the site leaves out for good
+  let repairing = false;
+  function repairTable() {
+    if (fromTable) return false;
+    const have = new Set(api.rows().nodes().toArray().map(idOf));
+    const missing = [...model.rows[view.level].keys()].filter((id) => !have.has(id) && !absent.has(id) && inScope(model.shooters.get(id), view.scope));
+    if (!missing.length || repairing) {
+      missing.forEach((id) => absent.add(id)); // a new table did not help
+      repairing = false;
+      return false;
+    }
+    repairing = true;
+    if (typeof window.updateTable === 'function') window.updateTable(); else change('#divisionLevel');
+    return true;
+  }
+  const change = (sel, index) => {
+    const s = $(sel);
+    if (!s) return;
+    if (index !== undefined) s.selectedIndex = index;
+    s.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+
+  // ---------- Table decoration ----------
+  const PAGE_CSS = `
+tr.psp-me>td{background-color:#fef9c3!important}
+`;
+  function pageStyle(id, css) {
+    let el = document.getElementById(id);
+    if (!el) {
+      el = document.createElement('style');
+      el.id = id;
+      document.head.appendChild(el);
+    }
+    if (el.textContent === css) return false;
+    el.textContent = css;
+    return true;
+  }
+
+  function decorate() {
+    const heads = [...view.table.tHead.rows[0].cells].map((c) => c.textContent.trim());
+    const metric = ['%', 'Final', 'Time'].map((h) => heads.indexOf(h)).find((i) => i !== -1);
+    const psbl = heads.indexOf('% psbl');
+    // One custom property per row plus one rule per column: showing or hiding the bars touches no cell
+    const bar = (i, prop, alpha) => (i === undefined || i < 0 ? '' :
+      `.psp-bars #mainResultsTable>tbody>tr>td:nth-child(${i + 1}){background-image:linear-gradient(90deg,rgba(37,99,235,${alpha}) var(${prop},0%),transparent var(${prop},0%))}\n`);
+    pageStyle('psplus-css', PAGE_CSS + bar(metric, '--psp', '.30') + bar(psbl, '--psq', '.14'));
+    ($('#mainResultsDiv') || view.table.parentNode).classList.toggle('psp-bars', !!state.bars);
+
+    view.shown.forEach(({ tr, id }) => {
+      const mark = view.scope.div + '|' + view.level;
+      if (tr.pspMark !== mark) { // the site reuses no rows between tables, so this runs once per row
+        tr.pspMark = mark;
+        tr.style.setProperty('--psp', `${Math.min(100, pctNow(id)).toFixed(2)}%`);
+        if (psbl !== -1) tr.style.setProperty('--psq', `${Math.min(100, toNum(tr.cells[psbl].textContent)).toFixed(2)}%`);
+      }
+      const me = meTest(model.shooters.get(id));
+      if (tr.classList.contains('psp-me') !== me) tr.classList.toggle('psp-me', me);
+    });
+    const wrap = view.table.closest('.dataTables_wrapper'); // the fixed first column is a copy of the rows
+    if (wrap) {
+      wrap.querySelectorAll('.DTFC_Cloned tbody tr').forEach((tr) => {
+        const s = model.shooters.get(tr.dataset.pspId || idOf(tr));
+        tr.classList.toggle('psp-me', !!s && meTest(s));
+      });
+    }
+
+    let css = '';
+    if (state.hideEmpty && view.shown.length) {
+      const data = api.rows({ search: 'applied' }).data().toArray();
+      heads.forEach((h, i) => {
+        if (i === 0 || data.some((r) => String(r[i] == null ? '' : r[i]).trim() !== '')) return;
+        css += ['#mainResultsTable', '#mainResultsDiv .dataTables_scrollHead table:not(.DTFC_Cloned)']
+          .map((t) => `${t} tr>:nth-child(${i + 1})`).join(',') + '{display:none!important}\n';
+      });
+    }
+    if (pageStyle('psplus-hide', css)) setTimeout(() => window.dispatchEvent(new Event('resize')), 60); // let DataTables re-measure
+  }
+
+  // ---------- Panel ----------
+  let host = null;
+  let ui = null;
+  const el = (id) => ui.getElementById(id);
+
+  function buildPanel() {
+    if (!host) {
+      host = document.createElement('div');
+      host.id = 'psplus';
+      host.className = 'notranslate';
+      ui = host.attachShadow({ mode: 'open' });
+      ui.innerHTML = `<style>${UI_BASE_CSS}${RESULTS_CSS}</style><section class="panel" aria-label="PractiScore Plus">
+        <div class="bar">
+          <span class="brand">PS+</span><span class="type" id="type"></span>
+          <label class="iam">I am <input type="text" id="me" placeholder="Name or Mem #" autocomplete="off" spellcheck="false"></label>
+          <label><input type="checkbox" id="bars"> Data bars</label>
+          <label><input type="checkbox" id="hide"> Hide empty cols</label>
+          <span class="range" id="range" role="group" aria-label="Show only this % range" title="Drag the handles to filter by %. Example: drag the right end to 85 to hide anyone above 85%.">% <span class="trk"><i class="fill"></i><b class="th lo" data-h="min" tabindex="0" role="slider" aria-label="Lowest % shown" aria-valuemin="0"></b><b class="th hi" data-h="max" tabindex="0" role="slider" aria-label="Highest % shown" aria-valuemax="100"></b></span><span class="val"></span></span>
+          <span class="end"><button type="button" class="btn" id="reset" title="Reset the % range, Division, Class, Start Stage, trend pick and What if edits">Reset</button>
+          <button type="button" class="btn" id="toggle" aria-controls="charts"></button></span>
+          <span class="chips" id="picks"><span class="chips" id="div" role="group" aria-label="Division"></span><span class="chips" id="cls" role="group" aria-label="Class"></span></span>
+        </div>
+        <div id="charts">
+          <div class="tabs"><div role="tablist" aria-label="Charts">${TABS.map(([k, t]) => `<button type="button" class="btn" role="tab" id="tab-${k}" data-tab="${k}" aria-controls="body">${t}</button>`).join('')}</div><span class="scope" id="scope"></span></div>
+          <div id="body" role="tabpanel"></div>
+        </div></section>`;
+      el('me').value = state.me;
+      el('bars').checked = !!state.bars;
+      el('hide').checked = !!state.hideEmpty;
+      wirePanel();
+      wireSlider();
+    }
+    const div = $('#mainResultsDiv');
+    const anchor = div || view.table.closest('.dataTables_wrapper') || view.table;
+    if (host.nextSibling !== anchor) anchor.parentNode.insertBefore(host, anchor);
+    // The site hides this block while it shows a single shooter
+    host.style.display = div && div.style.display === 'none' ? 'none' : '';
+  }
+
+  function wirePanel() {
+    el('me').addEventListener('input', debounce(() => {
+      state.me = el('me').value;
+      store.set('me', state.me);
+      isMe = meMatcher(state.me);
+      decorate();
+      renderTab();
+    }, 120));
+    el('bars').addEventListener('change', (e) => { state.bars = e.target.checked; store.set('bars', state.bars); decorate(); });
+    el('hide').addEventListener('change', (e) => { state.hideEmpty = e.target.checked; store.set('hideEmpty', state.hideEmpty); decorate(); });
+    el('reset').addEventListener('click', resetAll);
+    el('toggle').addEventListener('click', () => { state.hideCharts = !state.hideCharts; store.set('hideCharts', state.hideCharts); renderTab(); });
+    ui.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-tab],[data-opt],[data-act],[data-id]');
+      if (!b) return;
+      if (b.dataset.tab) openTab(b.dataset.tab);
+      else if (b.dataset.opt) {
+        const s = $(b.dataset.sel);
+        const i = Number(b.dataset.opt);
+        change(b.dataset.sel, i !== 0 && s.selectedIndex === i ? 0 : i); // the active chip clears itself
+      } else if (b.dataset.act === 'more') { state.showAll = !state.showAll; renderTab(); }
+      else if (b.dataset.act === 'clear') { delete state.wi.edits[state.wi.who]; renderTab(); }
+      else if (b.dataset.id) { state.trend = b.dataset.id; openTab('trend'); if (el('who')) el('who').focus(); }
+    });
+    ui.querySelector('.tabs').addEventListener('keydown', (e) => {
+      const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+      if (!step) return;
+      const i = TABS.findIndex(([k]) => k === state.tab);
+      openTab(TABS[(i + step + TABS.length) % TABS.length][0]);
+      el(`tab-${state.tab}`).focus();
+      e.preventDefault();
+    });
+    el('body').addEventListener('change', (e) => {
+      const { id, value } = e.target;
+      if (id === 'start') state.start = Number(value);
+      else if (id === 'who') state.trend = value;
+      else if (id === 'wi-who') state.wi.who = value;
+      else if (id === 'wi-stage') state.wi.level = Number(value);
+      else return;
+      renderTab();
+    });
+    el('body').addEventListener('input', (e) => { if (/^wi-(pts|time|final)$/.test(e.target.id)) readEdit(); });
+  }
+  function openTab(tab) {
+    state.tab = tab;
+    store.set('tab', tab);
+    renderTab();
+  }
+
+  // Resets the view only: "I am", the checkboxes and Hide charts stay
+  function resetAll() {
+    Object.assign(state, { min: 0, max: 100, start: null, trend: null, showAll: false });
+    state.wi = { who: null, level: null, edits: {} };
+    showRange();
+    if (api && api.search()) api.search('');
+    const picked = ['#classLevel', '#categoryLevel', '#divisionLevel'].filter((q) => $(q) && $(q).selectedIndex > 0);
+    if (picked.length) picked.forEach((q) => change(q, 0)); else redraw();
+    lastKey = '';
+    requestSync();
+  }
+
+  // ---------- % range slider ----------
+  let showRange = () => {};
+  function wireSlider() {
+    const box = el('range');
+    const trk = box.querySelector('.trk');
+    const [lo, hi] = box.querySelectorAll('.th');
+    showRange = () => {
+      const all = state.min <= 0 && state.max >= 100;
+      lo.style.left = state.min + '%';
+      hi.style.left = state.max + '%';
+      box.querySelector('.fill').style.cssText = `left:${state.min}%;width:${state.max - state.min}%`;
+      box.querySelector('.val').textContent = all ? 'All' : `${state.min}% – ${state.max}%`;
+      box.classList.toggle('on', !all);
+      box.classList.toggle('top', state.min > 50); // both handles at the right end: the left one stays reachable
+      [[lo, state.min, 0, state.max], [hi, state.max, state.min, 100]].forEach(([th, v, a, b]) => {
+        th.setAttribute('aria-valuenow', v);
+        th.setAttribute('aria-valuemin', a);
+        th.setAttribute('aria-valuemax', b);
+        th.setAttribute('aria-valuetext', `${v}%`);
+      });
+    };
+    const move = (h, v) => {
+      const x = Math.max(0, Math.min(100, Math.round(v)));
+      state[h] = h === 'min' ? Math.min(x, state.max) : Math.max(x, state.min);
+      showRange();
+    };
+    const at = (e) => { const r = trk.getBoundingClientRect(); return ((e.clientX - r.left) / r.width) * 100; };
+    let drag = null;
+    trk.addEventListener('pointerdown', (e) => {
+      if (e.button) return;
+      trk.setPointerCapture(e.pointerId);
+      e.preventDefault();
+      const v = at(e);
+      if (state.min === state.max && Math.abs(v - state.min) < 8) { drag = 'either'; return; } // handles on one spot: the direction decides
+      drag = Math.abs(v - state.min) < Math.abs(v - state.max) || (state.min === state.max && v < state.min) ? 'min' : 'max';
+      move(drag, v);
+      (drag === 'min' ? lo : hi).focus();
+    });
+    trk.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      const v = Math.round(at(e));
+      if (drag === 'either') {
+        if (v === state.min || (v <= 0 && state.min === 0) || (v >= 100 && state.max === 100)) return;
+        drag = v < state.min ? 'min' : 'max';
+        (drag === 'min' ? lo : hi).focus();
+      }
+      move(drag, v);
+    });
+    const end = () => { if (drag) { drag = null; redraw(); } };
+    trk.addEventListener('pointerup', end);
+    trk.addEventListener('pointercancel', end);
+    const redrawSoon = debounce(redraw, 80);
+    trk.addEventListener('keydown', (e) => {
+      const h = e.target.dataset.h;
+      const step = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1, PageDown: -10, PageUp: 10, Home: -100, End: 100 }[e.key];
+      if (!h || !step) return;
+      move(h, state[h] + step * (e.shiftKey ? 10 : 1));
+      e.preventDefault();
+      redrawSoon();
+    });
+    showRange();
+  }
+
+  // ---------- Match type + chips ----------
+  let typeLabel = null;
+  function matchType() { // small label next to the title, e.g. "USPSA 2026-10-04"
+    if (typeLabel) return typeLabel;
+    const texts = [...document.querySelectorAll('.panel-heading small')].map((e) => e.textContent);
+    const t = texts.find((x) => /\d{4}-\d{2}-\d{2}/.test(x)) || '';
+    typeLabel = t.replace(/\d{4}-\d{2}-\d{2}/g, '').replace(/\s+/g, ' ').trim().toUpperCase();
+    return typeLabel;
+  }
+
+  // The match's own Class order (weakest first). The site sorts its copy by name, so read the page source, once.
+  let matchClasses;
+  function classOrder() {
+    if (matchClasses !== undefined) return matchClasses;
+    matchClasses = null;
+    for (const sc of document.scripts) {
+      const m = sc.textContent.length > 500 && sc.textContent.match(/match_cls\\?":\s*(\[[^\]]*\])/);
+      if (m) {
+        try { matchClasses = JSON.parse(m[1].replace(/\\"/g, '"')).map(normClass); } catch (e) { /* use the built-in order */ }
+        break;
+      }
+    }
+    return matchClasses;
+  }
+  function classSort(name) { // strongest first, X last
+    const k = normClass(name);
+    if (k === 'X') return 1000;
+    const own = classOrder();
+    const i = own ? own.lastIndexOf(k) : -1;
+    return i !== -1 ? own.length - i : 500 + classRank(k);
+  }
+
+  function renderChips() {
+    const badge = el('type');
+    if (badge.textContent !== matchType()) badge.textContent = matchType();
+    [['div', '#divisionLevel', 'Division', 'All Div'], ['cls', '#classLevel', 'Class', 'All Class']].forEach(([id, sel, label, all]) => {
+      const box = el(id);
+      const s = $(sel);
+      const names = s ? [...s.options].map((o) => o.text.trim()) : [];
+      box.hidden = names.length < 2;
+      const sig = names.join('\n');
+      if (box.pspSig !== sig) {
+        box.pspSig = sig;
+        const order = names.map((_, i) => i);
+        if (id === 'cls') order.sort((a, b) => (a === 0 ? -1 : b === 0 ? 1 : classSort(names[a]) - classSort(names[b])));
+        box.innerHTML = `<span>${label}</span>` + order.map((i) => {
+          const tip = id === 'cls' && i ? CLASS_TIPS[normClass(names[i])] : '';
+          return `<button type="button" class="chip" data-sel="${sel}" data-opt="${i}"${tip ? ` title="${tip}"` : ''}>${i ? esc(names[i]) : all}</button>`;
+        }).join('');
+      }
+      box.querySelectorAll('.chip').forEach((c) => {
+        const on = Number(c.dataset.opt) === s.selectedIndex;
+        c.classList.toggle('on', on);
+        c.setAttribute('aria-pressed', on);
+      });
+    });
+  }
+
+  // ---------- Tabs ----------
+  const RENDER = { rank: renderRank, heat: renderHeat, trend: renderTrend, whatif: renderWhatIf };
+  function renderTab() {
+    if (!view) return;
+    el('charts').hidden = !!state.hideCharts;
+    el('toggle').textContent = state.hideCharts ? 'Show charts' : 'Hide charts';
+    el('toggle').setAttribute('aria-expanded', !state.hideCharts);
+    if (state.hideCharts) return;
+    TABS.forEach(([k]) => {
+      const b = el(`tab-${k}`);
+      const on = k === state.tab;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-selected', on);
+      b.tabIndex = on ? 0 : -1;
+    });
+    const body = el('body');
+    body.setAttribute('aria-labelledby', `tab-${state.tab}`);
+    const focus = ui.activeElement && body.contains(ui.activeElement) ? ui.activeElement.id : '';
+    el('scope').innerHTML = scopeHtml();
+    const old = body.querySelector('.hscroll');
+    const at = old && old.dataset.for === state.tab ? [old.scrollLeft, old.scrollTop] : null;
+    if (!view.ids.length) {
+      body.innerHTML = `<p class="note">${state.min > 0 || state.max < 100 ? 'Nobody in this % range. Drag the slider to widen it.' : 'Nobody matches this filter.'}</p>`;
+      return;
+    }
+    body.innerHTML = RENDER[state.tab]();
+    const now = body.querySelector('.hscroll');
+    if (now) { now.dataset.for = state.tab; if (at) now.scrollTo(at[0], at[1]); }
+    if (focus && el(focus)) el(focus).focus();
+    if (state.tab === 'whatif') renderWhatIfOutput();
+  }
+  const note = (html) => `<p class="note">${html}</p>`;
+  const fix = (v, n) => (v > 0 ? v.toFixed(n) : '—');
+
+  // ---------- Tab 1: Rank + hits ----------
+  function renderRank() {
+    const div = view.scope.div;
+    const cols = HIT_COLS.filter(([k]) => view.ids.some((id) => rowAt(id).hits[k] > 0));
+    const line = (id) => {
+      const r = rowAt(id);
+      const s = model.shooters.get(id);
+      const total = cols.reduce((n, [k]) => n + r.hits[k], 0);
+      const hits = cols.filter(([k]) => r.hits[k] > 0);
+      const p = pctNow(id);
+      const text = hits.map(([k]) => k + r.hits[k]).join(' ') || r.extra;
+      const label = s.dq ? 'DQ' : model.lower && resOf(r, div) > 0 ? `${resOf(r, div).toFixed(2)} s · ${p.toFixed(1)}%` : `${p.toFixed(2)}%`;
+      const group = [s.div, s.cls].filter(Boolean).join(' · ');
+      return `<div class="row${meTest(s) ? ' me' : ''}${cols.length ? '' : ' nohits'}" role="listitem">
+        <span class="r">${s.dq ? 'DQ' : rankOf(r, div) || ''}</span>
+        <span class="n" title="${esc(s.name)}"><span class="nn">${esc(s.name)}</span><small>${esc(group)}</small></span>
+        <span class="pb"><u style="width:${Math.min(100, p).toFixed(2)}%"></u><b>${label}</b></span>
+        <span class="h">${total ? `<span class="hb">${hits.map(([k, c]) => `<i style="flex:${r.hits[k]};background:${c}"></i>`).join('')}</span>` : ''}<span class="hs"><span class="slim">${esc(group)}${group && text ? ' · ' : ''}</span>${esc(text)}</span></span>
+      </div>`;
+    };
+    const list = state.showAll ? view.ids : view.ids.slice(0, TOP);
+    const mine = view.ids.slice(list.length).filter((id) => meTest(model.shooters.get(id))).slice(0, 3); // keep "me" in sight below the cut
+    const legend = cols.length ? `<div class="legend">${cols.map(([k, c]) => `<span><i style="background:${c}"></i>${k}</span>`).join('')}</div>` : '';
+    const more = view.ids.length > TOP
+      ? `<button type="button" class="btn" id="more" data-act="more">${state.showAll ? `Top ${TOP} only` : `Show all ${view.ids.length}`}</button>` : '';
+    return `${legend}<div role="list">${list.map(line).join('')}${mine.length ? `<div class="gap">⋯</div>${mine.map(line).join('')}` : ''}</div>${more}`;
+  }
+
+  // ---------- Stage order ----------
+  const stageLabel = (st) => `S${st.n}`;
+  const stageTitle = (st) => `Stage ${st.n}: ${st.name}${st.code ? ` (${st.code})` : ''}`;
+  function savedStart() { // your squad's start Stage, remembered from this match's squadding page
+    const n = (store.get('squadStart', {}) || {})[matchNameKey(document.title)];
+    const st = n && model.stages.find((x) => Number(x.n) === Number(n));
+    return st ? st.level : null;
+  }
+  function meId() {
+    const inView = view.ids.find((id) => meTest(model.shooters.get(id)));
+    if (inView) return inView;
+    let best = null;
+    model.shooters.forEach((s) => {
+      if (!meTest(s) || !model.rows[0] || !model.rows[0].has(s.id)) return;
+      if (!best || (model.rows[0].get(s.id).rankAll || Infinity) < (model.rows[0].get(best).rankAll || Infinity)) best = s.id;
+    });
+    return best;
+  }
+  // Picked by hand > the squad's real order (score time stamps) > squadding page > Stage number
+  function stagesFor(id) {
+    const s = id && model.shooters.get(id);
+    const order = s ? squadOrder(model, pageScores(), s.squad) : null;
+    let start = state.start;
+    let from = '';
+    if (start === null && order) from = s && meTest(s) ? 'your squad’s real order' : `squad ${s.squad}’s real order`;
+    if (start === null && !order && s && meTest(s)) { start = savedStart(); if (start !== null) from = 'from squadding'; }
+    const list = shotOrder(model, order, start).filter((st) => !st.chrono);
+    const opts = model.stages.filter((st) => !st.chrono)
+      .map((st) => `<option value="${st.level}"${list[0] === st ? ' selected' : ''}>${esc(stageLabel(st))}</option>`).join('');
+    return {
+      list,
+      picker: `<label title="Columns follow the shooting order from this Stage">Start Stage <select id="start">${opts}</select></label>${from ? ` <span class="from">(${esc(from)})</span>` : ''}`,
+    };
+  }
+  const NO_STAGES = 'Stage data is not available on this page.';
+
+  // ---------- Tab 2: Stage heat map ----------
+  function heatColor(p) { // white at 30% and below, blue at 100%: only the lightness carries the value
+    const t = Math.max(0, Math.min(1, (p - 30) / 70));
+    return `rgb(${[96, 165, 250].map((c) => Math.round(255 + (c - 255) * t)).join(' ')})`;
+  }
+  function renderHeat() {
+    if (!model.stages.length) return note(NO_STAGES);
+    const div = view.scope.div;
+    const { list, picker } = stagesFor(meId());
+    const cells = view.ids.map((id) => {
+      const s = model.shooters.get(id);
+      const vals = list.map((st) => stagePct(model, id, st.level, div));
+      const seen = vals.filter((v) => v !== null);
+      const max = seen.length >= 3 ? Math.max(...seen) : null;
+      const min = seen.length >= 3 ? Math.min(...seen) : null;
+      const match = model.rows[0].get(id);
+      const tds = vals.map((v, i) => {
+        if (v === null) return '<td class="no">—</td>';
+        const r = model.rows[list[i].level].get(id);
+        const mark = v === max ? '▲' : v === min ? '▼' : '';
+        const tip = r.hf > 0 ? `HF ${r.hf.toFixed(4)} · ${r.time.toFixed(2)} s` : `${(model.lower ? r.resAll : r.time).toFixed(2)} s`;
+        return `<td style="background:${heatColor(v)}" title="${tip}">${v.toFixed(1)}<i class="mk">${mark}</i></td>`;
+      }).join('');
+      return `<tr${meTest(s) ? ' class="me"' : ''}><th scope="row" class="nm"><button type="button" class="nmb" data-id="${esc(id)}">${match && rankOf(match, div) ? `${rankOf(match, div)} ` : ''}${esc(s.name)}</button></th>${tds}<td><b>${s.dq ? 'DQ' : match ? pctOf(match, div).toFixed(1) : '—'}</b></td></tr>`;
+    }).join('');
+    const avg = averages(model, view.ids, div);
+    const at = new Map(model.stages.map((st, i) => [st, avg[i]]));
+    const foot = list.map((st) => `<td>${at.get(st) === null ? '—' : at.get(st).toFixed(1)}</td>`).join('');
+    return `<div class="ctl">${picker}<span>Darker = better. ▲ best, ▼ worst Stage. Click a name for the trend.</span></div>
+      <div class="hscroll" tabindex="0" role="region" aria-label="Stage heat map"><table class="heat"><thead><tr><th scope="col" class="nm">Shooter</th>${list.map((st) => `<th scope="col" title="${esc(stageTitle(st))}">${esc(stageLabel(st))}</th>`).join('')}<th scope="col">Match</th></tr></thead>
+      <tbody>${cells}</tbody><tfoot><tr><th scope="row" class="nm">Average</th>${foot}<td></td></tr></tfoot></table></div>`;
+  }
+
+  // ---------- Tab 3: Personal trend ----------
+  // W = real pixel width of the container (300-760). mine / avg: (number|null)[]
+  function lineChart(W, stages, name, mine, avg) {
+    const H = 250, L = 32, R = 6, T = 24, B = 26, IN = 16; // T leaves room for a label above 100, IN keeps the first label off the axis
+    const labels = stages.map(stageLabel);
+    const n = labels.length;
+    const step = n > 1 ? (W - L - R - 2 * IN) / (n - 1) : 0;
+    const x = (i) => (n > 1 ? L + IN + i * step : (L + W - R) / 2);
+    const top = Math.max(0, ...mine.concat(avg).filter((v) => v !== null));
+    const hi = Math.max(100, Math.ceil(top / 10) * 10);
+    const y = (v) => T + (1 - v / hi) * (H - T - B);
+    let g = '';
+    [0, 25, 50, 75, 100].concat(hi >= 110 ? [hi] : []).forEach((v) => {
+      g += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="#e5e7eb"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${v}</text>`;
+    });
+    const every = Math.ceil(24 / Math.max(step, 1));
+    labels.forEach((lb, i) => { if (i % every === 0) g += `<text x="${x(i)}" y="${H - 8}" text-anchor="middle">${esc(lb)}</text>`; });
+    const path = (vals) => vals.map((v, i) => (v === null ? '' : `${i && vals[i - 1] !== null ? 'L' : 'M'}${x(i).toFixed(1)} ${y(v).toFixed(1)}`)).join(''); // a Stage not shot = a gap
+    g += `<path d="${path(avg)}" fill="none" stroke="#6b7280" stroke-width="2" stroke-dasharray="5 4"/>`;
+    g += `<path d="${path(mine)}" fill="none" stroke="#1d4ed8" stroke-width="2"/>`;
+    const dec = step && step < 36 ? 0 : 1;            // tight: whole numbers
+    const all = !step || step >= 22;                  // very tight: only best, worst and last
+    const seen = mine.filter((v) => v !== null);
+    const last = mine.length - 1 - [...mine].reverse().findIndex((v) => v !== null);
+    const pick = new Set([mine.indexOf(Math.max(...seen)), mine.indexOf(Math.min(...seen)), last]);
+    mine.forEach((v, i) => {
+      if (v === null) return;
+      const px = x(i), py = y(v), a = avg[i] === null ? null : y(avg[i]);
+      const near = [mine[i - 1], mine[i + 1]].filter((q) => q !== null && q !== undefined);
+      let below = near.some((q) => q > v) && near.every((q) => q >= v);         // a dip: the free side is below
+      if (a !== null && Math.abs(a - py) < 20) below = a < py;          // average line is close: go to the other side
+      if (py + 18 > H - B) below = false;
+      if (py - 18 < 4) below = true;
+      g += `<circle cx="${px}" cy="${py}" r="4" fill="#1d4ed8" stroke="#fff" stroke-width="1.5"><title>${esc(stageTitle(stages[i]))}: ${v.toFixed(1)}%${avg[i] === null ? '' : `, average ${avg[i].toFixed(1)}%`}</title></circle>`;
+      if (all || pick.has(i)) g += `<text class="v" x="${px}" y="${py + (below ? 17 : -9)}" text-anchor="middle">${v.toFixed(dec)}</text>`;
+    });
+    const alt = `${name}, % per Stage: ` + labels.map((lb, i) => `${lb} ${mine[i] === null ? 'not shot' : mine[i].toFixed(1)}`).join(', ');
+    return `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(alt)}">${g}</svg>`;
+  }
+
+  function renderTrend() {
+    if (!model.stages.length) return note(NO_STAGES);
+    const mine = meId();
+    const outside = mine && !view.ids.includes(mine);
+    let pick = state.trend;
+    if (!(pick === ME_OUT && outside) && !view.ids.includes(pick)) pick = outside ? ME_OUT : mine || view.ids[0];
+    const id = pick === ME_OUT ? mine : pick;
+    const s = model.shooters.get(id);
+    const { div } = view.scope;
+    const { list, picker } = stagesFor(id);
+    const avg = averages(model, view.ids, div);
+    const at = new Map(model.stages.map((st, i) => [st, avg[i]]));
+    const match = model.rows[0].get(id);
+    const otherDiv = div && s.div !== div;
+    const opts = (outside ? `<option value="${ME_OUT}"${pick === ME_OUT ? ' selected' : ''}>★ Me (not in current filter)</option>` : '') +
+      view.ids.map((x) => `<option value="${esc(x)}"${x === pick ? ' selected' : ''}>${rankOf(rowAt(x), div) || ''} ${esc(nameOf(x))}</option>`).join('');
+    const info = s.dq ? 'DQ' : otherDiv
+      ? `You shot ${esc(s.div)}: this puts your ${model.lower ? 'times' : 'hit factors'} next to the ${esc(div)} Stage winners`
+      : match ? `Match ${pctOf(match, div).toFixed(2)}%` : '';
+    const key = (color, dash, text) => `<span><svg viewBox="0 0 24 8" aria-hidden="true"><path d="M0 4H24" stroke="${color}" stroke-width="2"${dash ? ' stroke-dasharray="5 4"' : ''}/></svg>${esc(text)}</span>`;
+    const width = Math.max(300, Math.min(760, el('body').clientWidth || 760));
+    return `<div class="ctl"><label>Shooter <select id="who">${opts}</select></label>${picker}<span>${info}</span></div>
+      <div class="legend">${key('#1d4ed8', false, s.name)}${key('#6b7280', true, `Average of ${groupName()}`)}</div>
+      <div class="chart scroll">${lineChart(width, list, s.name, list.map((st) => stagePct(model, id, st.level, div)), list.map((st) => at.get(st)))}</div>`;
+  }
+
+  // ---------- Tab 4: What if ----------
+  function renderWhatIf() {
+    if (!model.stages.length) return note(NO_STAGES);
+    const mode = whatIfMode(model);
+    if (!mode) return note('What if works for Hit Factor matches (USPSA, IPSC) and timed matches (Time Plus, IDPA, Steel Challenge). This match is scored another way.');
+    const wi = state.wi;
+    const { div } = view.scope;
+    const people = view.ids.filter((id) => !model.shooters.get(id).dq && model.rows[0].has(id))
+      .sort((a, b) => (rankOf(model.rows[0].get(a), div) || Infinity) - (rankOf(model.rows[0].get(b), div) || Infinity));
+    if (!people.length) return note('Nobody with a match result here.');
+    if (!people.includes(wi.who)) wi.who = people.includes(meId()) ? meId() : people[0];
+    const { list: order, picker } = stagesFor(wi.who);
+    const list = order.filter((st) => [...model.rows[st.level].values()].some((x) => x.shot)); // not the Stages nobody has shot yet
+    if (!list.some((st) => st.level === wi.level)) wi.level = list[0].level;
+    const edits = wi.edits[wi.who] || {};
+    const r = model.rows[wi.level].get(wi.who);
+    const e = edits[wi.level];
+    const who = people.map((id) => `<option value="${esc(id)}"${id === wi.who ? ' selected' : ''}>${rankOf(model.rows[0].get(id), div) || ''} ${esc(nameOf(id))}</option>`).join('');
+    const stage = list.map((st) => `<option value="${st.level}"${st.level === wi.level ? ' selected' : ''}>${esc(stageLabel(st))}${edits[st.level] ? ' *' : ''}</option>`).join('');
+    let form;
+    const shot = !!r && r.shot;
+    if (mode === 'hf') {
+      form = `<div class="wi-grid"><span class="lab">Actual</span><span>${shot ? `${r.pts} pts · ${fix(r.time, 2)} s · HF ${fix(r.hf, 4)}` : 'No result on this Stage'}</span>
+        <span class="lab">What if</span><span><label><input type="number" id="wi-pts" min="0" step="1" inputmode="numeric" value="${e ? e.pts : shot ? r.pts : ''}"> pts</label>
+        <label><input type="number" id="wi-time" min="0.01" step="0.01" inputmode="decimal" value="${e ? e.time : shot ? r.time : ''}"> s</label> → HF <b id="wi-hf"></b></span></div>`;
+    } else {
+      form = `<div class="wi-grid"><span class="lab">Actual</span><span>${shot ? `${fix(r.resAll, 2)} s` : 'No result on this Stage'}</span>
+        <span class="lab">What if</span><span><label><input type="number" id="wi-final" min="0.01" step="0.01" inputmode="decimal" value="${e ? e.final : shot ? r.resAll : ''}"> s, penalties included</label></span></div>`;
+    }
+    return `<div class="ctl"><label>Shooter <select id="wi-who">${who}</select></label><label>Stage <select id="wi-stage">${stage}</select></label>${picker}
+      <button type="button" class="btn" data-act="clear" id="wi-clear">Clear edits</button></div>${form}<div id="wi-out" aria-live="polite"></div>`;
+  }
+
+  function readEdit() {
+    const wi = state.wi;
+    const r = model.rows[wi.level].get(wi.who);
+    const shot = !!r && r.shot;
+    const edits = wi.edits[wi.who] || (wi.edits[wi.who] = {});
+    const val = (id) => parseFloat(el(id).value);
+    let next = null;
+    let same;
+    if (el('wi-final')) {
+      const final = val('wi-final');
+      if (final >= 0.01) next = { final };
+      same = shot && Math.abs(final - r.resAll) < 0.005;
+    } else {
+      const pts = val('wi-pts');
+      const time = val('wi-time');
+      if (pts >= 0 && time >= 0.01) next = { pts, time };
+      same = shot && pts === r.pts && Math.abs(time - r.time) < 0.005;
+    }
+    if (!next || same) delete edits[wi.level]; else edits[wi.level] = next;
+    const o = el('wi-stage').selectedOptions[0];
+    o.textContent = o.textContent.replace(/ \*$/, '') + (edits[wi.level] ? ' *' : '');
+    renderWhatIfOutput(!next);
+  }
+
+  function renderWhatIfOutput(invalid) {
+    const out = el('wi-out');
+    if (!out) return;
+    const wi = state.wi;
+    const edits = wi.edits[wi.who] || {};
+    if (el('wi-hf')) {
+      const p = parseFloat(el('wi-pts').value);
+      const t = parseFloat(el('wi-time').value);
+      el('wi-hf').textContent = p >= 0 && t >= 0.01 ? (p / t).toFixed(4) : '—';
+    }
+    ['wi-pts', 'wi-time', 'wi-final'].forEach((id) => { if (el(id)) el(id).classList.toggle('bad', !(parseFloat(el(id).value) >= (id === 'wi-pts' ? 0 : 0.01))); });
+    if (invalid) { out.innerHTML = note(el('wi-final') ? 'Enter a time above 0.' : 'Enter points and a time above 0.'); return; }
+    const w = whatIf(model, wi.who, edits, view.scope);
+    if (!w) { out.innerHTML = ''; return; }
+    const { before: b, after: a } = w;
+    const move = b.rank - a.rank;
+    const arrow = move > 0 ? `<span class="wi-up">▲ ${move}</span>` : move < 0 ? `<span class="wi-down">▼ ${-move}</span>` : '±0';
+    const sign = (v) => (v > -0.005 ? '+' : '−') + Math.abs(v).toFixed(2);
+    const unit = model.lower ? ' s' : '';
+    const st = w.stage[wi.level];
+    const names = model.stages.filter((x) => edits[x.level]).map(stageLabel);
+    const edited = names.length > 0;
+    const to = (x, y) => (edited ? `${x} → <b>${y}</b>` : `<b>${x}</b>`);
+    const lines = [`${model.lower ? 'Total' : 'Match pts'} ${to(b.total.toFixed(2), a.total.toFixed(2))}${edited ? ` (${sign(a.total - b.total)}${unit})` : unit}`];
+    if (st) lines.push(`this Stage ${st.before ? `${st.before.pct.toFixed(1)}% → ` : ''}${st.after.pct.toFixed(1)}%, rank ${st.before ? `${st.before.rank} → ` : ''}${st.after.rank} of ${st.n}`);
+    // The same edit seen from the other scopes, so nobody has to switch filters
+    const me = model.shooters.get(wi.who);
+    const scopes = [['Overall', {}], [me.div, { div: me.div }], [`${me.div} · ${classLabel(me.cls)}`, { div: me.div, cls: me.cls }]]
+      .filter(([label, sc], i) => label.trim() && (i !== 2 || me.cls) && ['div', 'cls', 'cat'].some((k) => (sc[k] || '') !== view.scope[k]));
+    const other = scopes.map(([label, sc]) => { const o = whatIf(model, wi.who, edits, sc); return o ? `${esc(label)}: ${to(o.before.rank, o.after.rank)} of ${o.n}` : ''; }).filter(Boolean);
+    const twice = new Map();
+    w.list.forEach((x) => twice.set(x.name, (twice.get(x.name) || 0) + 1));
+    const i = w.list.findIndex((x) => x.id === wi.who);
+    const rows = w.list.slice(Math.max(0, i - 3), i + 4).map((x) => {
+      const cls = x.id === wi.who ? 'me' : x.was < b.rank && x.rank > a.rank ? 'passed' : '';
+      return `<tr${cls ? ` class="${cls}"` : ''}><td>${x.rank}</td><td class="l">${esc(x.name)}${twice.get(x.name) > 1 ? ` · ${esc(x.div)}` : ''}</td><td>${x.total.toFixed(2)}${unit}</td><td>${x.pct.toFixed(2)}%</td><td>${x.was !== x.rank ? `was ${x.was}` : ''}</td></tr>`;
+    }).join('');
+    out.innerHTML = `<p class="wi-big">Rank ${to(b.rank, a.rank)} of ${w.n}${edited ? ` ${arrow}` : ''} · ${to(`${b.pct.toFixed(2)}%`, `${a.pct.toFixed(2)}%`)}</p>
+      ${note(lines.join(' · '))}${other.length ? note(other.join(' · ')) : ''}
+      ${note(edited ? `Edited: ${esc(names.join(', '))} (all edits count together)` : `Change the ${model.lower ? 'time' : 'points or time'} above to see where you would finish.`)}
+      <div class="scroll"><table class="wi-t"><thead><tr><th>#</th><th class="l">Shooter</th><th>${model.lower ? 'Total' : 'Match pts'}</th><th>%</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+      ${model.additive ? '' : note('Match totals here are not the plain sum of the Stages, so treat the rank as an estimate.')}`;
+  }
+
+  // ---------- Sync ----------
+  // Every table change ends in a DataTables draw, so one listener replaces watching the whole page.
+  let queued = false;
+  let lastKey = '';
+  function requestSync() {
+    if (queued) return;
+    queued = true;
+    queueMicrotask(() => { queued = false; sync(); }); // several draws in one task become one update
+  }
+  function sync() {
+    const v = readView();
+    if (!v) return;
+    view = v;
+    hookSearch();
+    buildPanel();
+    if (repairTable()) { requestSync(); return; }
+    decorate();
+    const key = [v.level, v.scope.div, v.scope.cls, v.scope.cat, state.min, state.max, v.ids.join()].join('|');
+    if (key === lastKey) return;
+    lastKey = key;
+    renderChips();
+    renderTab();
+  }
+
+  let tries = 0;
+  (function start() {
+    hookSearch();
+    const ready = readView();
+    if (!ready) { if (tries++ < 150) setTimeout(start, 200); return; } // results load after the page
+    jq()(document).on('draw.dt.psplus', (e) => { if (e.target.id === 'mainResultsTable') requestSync(); });
+    const div = $('#mainResultsDiv');
+    if (div) new MutationObserver(requestSync).observe(div, { childList: true, attributes: true, attributeFilter: ['style'] });
+    sync();
+    let width = 0;
+    const resized = debounce(() => { if (state.tab === 'trend' && !state.hideCharts) renderTab(); }, 150);
+    new ResizeObserver(([e]) => { const w = Math.round(e.contentRect.width); if (w && w !== width) { width = w; resized(); } }).observe(host);
+  }());
+}
+
+// ---------- Squadding page and registration page ----------
+// Reads the Division / Class the site already puts next to (or in the tooltip of) every name, shows it
+// as a tag, and adds a summary panel, squad suggestions, friends and open-slot watching.
+// Flow: parse() -> plain state -> writes for what changed only. Radios and forms are never touched
+// and nothing leaves the page.
+function squadModule() {
+  // Public squadding page, or your own registration page (/<match>/shooter/<id>), where you can self-squad
+  const REGISTER = !/\/squadding\/?$/i.test(location.pathname);
+  const SLUG = location.pathname.split('/')[1] || ''; // match slug, shared by both pages
+  const HOST_ID = 'psplus-squad';
+  if (document.getElementById(HOST_ID)) return;
+
   const NO_CLASS = '—';
   const NO_DIV = 'No division';
-  const DIV_ABBR = {
-    'limited optics': 'LO', 'carry optics': 'CO', 'production': 'PROD', 'limited': 'LIM', 'limited 10': 'L10',
-    'open': 'OPEN', 'pcc': 'PCC', 'single stack': 'SS', 'revolver': 'REV', 'production optics': 'PO',
-    'standard': 'STD', 'classic': 'CLS', 'modified': 'MOD', 'standard manual': 'SM', 'open semi-auto': 'OSA',
-  };
-  const abbr = (d) => DIV_ABBR[d.toLowerCase()] || (d.length <= 5 ? d.toUpperCase() : d.split(/\s+/).map((w) => w[0]).join('').toUpperCase());
-  const PALETTE = ['#2563eb', '#16a34a', '#d97706', '#9333ea', '#dc2626', '#0891b2', '#db2777', '#65a30d', '#4b5563', '#7c3aed'];
-  const CLASS_COLOR = { GM: '#7c2d12', G: '#b45309', M: '#c2410c', A: '#2563eb', B: '#0891b2', C: '#16a34a', D: '#65a30d', U: '#9ca3af', X: '#6b7280' };
+  const className = (c) => (c === NO_CLASS ? 'No class' : c);
+  const squash = (s) => String(s || '').replace(/\s+/g, ' ').trim();
 
-  // The squadding page reloads itself every minute, so per-page view state lives in sessionStorage
-  const SKEY = 'psplus_sq:' + SLUG;
-  const saved = (() => { try { return JSON.parse(sessionStorage.getItem(SKEY)) || {}; } catch (e) { return {}; } })();
-  const WKEY = 'sqWatch:' + SLUG; // watched squads persist for this match (both pages)
-  const state = {
-    friends: LS.get('sqFriends', []),
-    openOnly: LS.get('sqOpenOnly', false),
-    mode: LS.get('sqMode', 'similar'), // 'similar' | 'stronger'
-    watch: LS.get(WKEY, []),
-    div: saved.div || null,
-    cls: saved.cls || null,
-  };
-  const saveView = () => { try { sessionStorage.setItem(SKEY, JSON.stringify({ div: state.div, cls: state.cls })); } catch (e) { /* ignore */ } };
+  // ---------- State ----------
+  const WATCH_KEY = 'sqWatch:' + SLUG; // per match, shared by both pages
+  const VIEW_KEY = 'sq:' + SLUG; // per tab: the squadding page reloads itself every minute
+  const ORDER_KEY = `sqKeys:${SLUG}:${REGISTER ? 'r' : 's'}`;
+  const DRAFT_KEY = `sqDraft:${SLUG}:${REGISTER ? 'r' : 's'}`;
+  const state = { friends: [], openOnly: false, mode: 'similar', hide: false, watch: [], div: null, cls: null };
+  const strings = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []);
+
+  function loadPrefs() {
+    state.friends = strings(store.get('sqFriends', []));
+    state.openOnly = !!store.get('sqOpenOnly', false);
+    state.mode = store.get('sqMode', 'similar') === 'stronger' ? 'stronger' : 'similar';
+    state.hide = !!store.get('sqHide', false);
+    state.watch = strings(store.get(WATCH_KEY, []));
+  }
+  loadPrefs();
+  const view = session.get(VIEW_KEY) || {};
+  state.div = view.div || null;
+  state.cls = view.cls || null;
+  const saveView = () => session.set(VIEW_KEY, { div: state.div, cls: state.cls });
 
   // ---------- Parse ----------
-  // Tooltip text: "Name (Division / Class)", "Name (Division)" or a stray single token.
-  function parseTitle(t) {
-    const m = String(t || '').match(/^(.*)\(([^()]*)\)\s*$/);
-    if (!m) return { name: String(t || '').trim(), div: '', cls: '' };
-    const parts = m[2].split('/').map((x) => x.trim()).filter(Boolean);
-    let div = parts[0] || '';
-    let cls = parts[1] || '';
-    if (parts.length === 1 && CLASS_SET.has(div.toUpperCase())) { cls = div; div = ''; } // only a class letter
-    return { name: m[1].trim(), div, cls: cls.toUpperCase() };
+  const SQUAD = REGISTER ? 'label.radio' : '.squadBox';
+  const TITLE_ATTRS = ['title', 'data-original-title', 'data-bs-original-title']; // Bootstrap empties title and keeps the text in the others
+
+  // "Division / Class", "Division", or a lone Class
+  function parseMeta(text) {
+    const parts = text.split('/').map(squash).filter(Boolean);
+    let cls = '';
+    if (parts.length === 1) {
+      if (isClassToken(parts[0])) cls = parts.pop();
+    } else if (parts.length === 2 || isClassToken(parts[1])) {
+      cls = parts[1];
+      parts.length = 1;
+    } else if (parts.length > 2 && isClassToken(parts[parts.length - 1])) {
+      cls = parts.pop(); // the Division itself contains a slash
+    }
+    return { div: parts.join(' / ') || NO_DIV, cls: cls.toUpperCase() || NO_CLASS };
   }
 
+  // "Name (Division / Class)". Both the name and the Division may contain parentheses,
+  // so take the last balanced pair. `shown` is the text on the page: when it is the whole
+  // title, a last "(Bob)" belongs to the name.
+  function parseTitle(title, shown) {
+    const t = squash(title);
+    let i = t.length - 1;
+    if (t[i] === ')') {
+      for (let depth = 0; i >= 0; i -= 1) {
+        if (t[i] === ')') depth += 1;
+        else if (t[i] === '(' && (depth -= 1) === 0) break;
+      }
+      const meta = t.slice(i + 1, -1);
+      if (i >= 0 && !(t === shown && !meta.includes('/') && !isClassToken(meta))) return { name: t.slice(0, i).trim(), ...parseMeta(meta) };
+    }
+    return { name: t, div: NO_DIV, cls: NO_CLASS };
+  }
+
+  const seenTitles = new WeakMap(); // name element -> its last title, in case a tooltip library takes the title away
+  function titleOf(el, shown) {
+    const title = TITLE_ATTRS.map((a) => el.getAttribute(a)).find(Boolean);
+    if (title) { seenTitles.set(el, { title, shown }); return title; }
+    const old = seenTitles.get(el);
+    return old && shown && old.shown === shown ? old.title : '';
+  }
+
+  // .squadBox: a <strong> heading, then one .clearable per slot. A slot without a tooltip is open.
+  function parseSquadBox(box, i) {
+    const head = box.querySelector('strong');
+    const slots = [...box.querySelectorAll('.clearable')].map((c) => c.querySelector(':scope > span:not(.psp-sq-tag)')).filter(Boolean);
+    const people = [];
+    for (const el of slots) {
+      const shown = squash(el.textContent);
+      const title = titleOf(el, shown);
+      if (!title) continue;
+      const p = parseTitle(title, shown);
+      people.push({ el, name: p.name || shown, div: p.div, cls: p.cls });
+    }
+    return { box, label: squash(head && head.textContent) || `Squad ${i + 1}`, group: '', people, cap: slots.length, open: slots.length - people.length,
+      mine: false, putLine: (line) => (head ? head.after(line) : box.prepend(line)) };
+  }
+
+  const textWithout = (node, skip) => (node.nodeType === 3 ? node.data
+    : node.nodeType === 1 && !node.matches(skip) ? Array.from(node.childNodes, (n) => textWithout(n, skip)).join('') : '');
+
+  // Registration page: a radio <label> with "N open spot(s)" and a list of "Name - Division / Class".
+  // The green (alert-success) box is the squad you are in.
+  function parseRadio(lab, i) {
+    const box = lab.parentElement;
+    const help = lab.querySelector('.help-block');
+    const om = help && help.textContent.match(/(\d+)\s*open/i);
+    const open = om ? +om[1] : 0;
+    const col = lab.closest('.pull-left') || box.parentElement;
+    const h4 = col && col.querySelector('h4');
+    const people = [...lab.querySelectorAll('.squadList li')].map((li) => {
+      const el = [...li.querySelectorAll('span:not(.psp-sq-tag, .psp-sq-tag *, .psp-sq-orig)')].find((s) => squash(s.textContent)) || li;
+      const text = squash(textWithout(el, '.psp-sq-tag'));
+      const k = text.lastIndexOf(' - ');
+      return k > 0 ? { el, inline: true, name: text.slice(0, k), ...parseMeta(text.slice(k + 3)) } : { el, name: text, div: NO_DIV, cls: NO_CLASS };
+    });
+    return { box, label: squash(textWithout(lab, '.squadList, .help-block, .saved, .psp-sq-line')) || `Squad ${i + 1}`,
+      group: squash(h4 && h4.textContent), people, cap: people.length + open, open,
+      mine: box.classList.contains('alert-success'), putLine: (line) => box.prepend(line) };
+  }
+
+  const KEY_SEP = '\u001f';
   function parse() {
-    return PAGE === 'register' ? parseRegister() : parseSquadding();
-  }
-
-  // Public squadding page: .squadBox, names carry "Name (Division / Class)" in the tooltip
-  function parseSquadding() {
-    const boxes = [...document.querySelectorAll('.squadBox')];
+    const boxes = [...document.querySelectorAll(SQUAD)].filter((b) => !REGISTER || b.querySelector('.squadList'));
     if (!boxes.length) return null;
-    const squads = boxes.map((box, i) => {
-      const head = box.querySelector('strong');
-      const label = (head ? head.textContent : `Squad ${i + 1}`).replace(/\s+/g, ' ').trim();
-      const slots = [...box.querySelectorAll('.clearable')].map((c) => c.querySelector(':scope > span')).filter(Boolean);
-      const people = [];
-      let open = 0;
-      slots.forEach((el) => {
-        const t = el.getAttribute('data-original-title') || el.getAttribute('title');
-        if (!t) { open += 1; return; }
-        const p = parseTitle(t);
-        people.push({ el, name: p.name || el.textContent.trim(), div: p.div || NO_DIV, cls: p.cls || NO_CLASS, squad: i });
-      });
-      const st = label.match(/stage\s*#?\s*(\d+)/i); // e.g. "Squad 3 - Start Stage 5"
-      return { box, label, group: '', people, open, cap: slots.length, start: st ? +st[1] : null, mine: false, tags: true,
-        putLine: (line) => head && head.insertAdjacentElement('afterend', line) };
-    });
+    const squads = boxes.map(REGISTER ? parseRadio : parseSquadBox);
+    const friends = state.friends.map((f) => squash(f).toLowerCase()).filter(Boolean);
+    const twins = new Map();
+    for (const s of squads) {
+      const st = s.label.match(/stage\s*[#:]?\s*(\d+)/i); // e.g. "Squad 3 - Start Stage 5"
+      s.start = st ? +st[1] : null;
+      twins.set(s.label, (twins.get(s.label) || []).concat(s));
+      for (const p of s.people) {
+        const n = p.name.toLowerCase();
+        p.friend = friends.some((f) => n.includes(f));
+        p.hit = (!state.div || p.div === state.div) && (!state.cls || p.cls === state.cls);
+      }
+    }
+    // Watch / row key: the label; with its group (or position) when the page uses the same label twice
+    for (const list of twins.values()) {
+      const byGroup = new Set(list.map((s) => s.group).filter(Boolean)).size === list.length;
+      list.forEach((s, n) => { s.key = list.length === 1 ? s.label : s.label + KEY_SEP + (byGroup ? s.group : n + 1); });
+    }
     return { squads, people: squads.flatMap((s) => s.people) };
   }
 
-  // Registration page: each squad is a radio <label> with "N open spot(s)" and a list of
-  // "Name - Division / Class". The green (alert-success) box is the squad you are in.
-  function parseRegister() {
-    const labels = [...document.querySelectorAll('label.radio')].filter((l) => l.querySelector('.squadList'));
-    if (!labels.length) return null;
-    const squads = labels.map((lab, i) => {
-      const box = lab.parentElement;
-      const own = lab.cloneNode(true);
-      own.querySelectorAll('.squadList, .help-block, .saved').forEach((n) => n.remove());
-      const label = own.textContent.replace(/\s+/g, ' ').trim() || `Squad ${i + 1}`;
-      const help = lab.querySelector('.help-block');
-      const om = help ? help.textContent.match(/(\d+)\s*open/i) : null;
-      const open = om ? +om[1] : 0;
-      const col = lab.closest('.pull-left') || box.parentElement;
-      const h4 = col && col.querySelector('h4');
-      const people = [...lab.querySelectorAll('.squadList li')].map((li) => {
-        const el = li.querySelector('span') || li;
-        const t = el.textContent.replace(/\s+/g, ' ').trim();
-        const k = t.lastIndexOf(' - ');
-        const p = k > 0 ? parseTitle(`${t.slice(0, k)} (${t.slice(k + 3)})`) : { name: t, div: '', cls: '' };
-        return { el, name: p.name, div: p.div || NO_DIV, cls: p.cls || NO_CLASS, squad: i };
-      });
-      const st = label.match(/stage\s*#?\s*(\d+)/i);
-      return { box, label, group: h4 ? h4.textContent.replace(/\s+/g, ' ').trim() : '', people, open, cap: people.length + open,
-        start: st ? +st[1] : null, mine: box.classList.contains('alert-success'), tags: true, split: true, // text says "Name - Division / Class"
-        putLine: (line) => box.insertBefore(line, box.firstChild) };
-    });
-    return { squads, people: squads.flatMap((s) => s.people) };
+  function countBy(list, prop) {
+    const m = new Map();
+    for (const x of list) m.set(x[prop], (m.get(x[prop]) || 0) + 1);
+    return m;
   }
-
-  const countBy = (arr, f) => arr.reduce((m, x) => { const k = f(x); m[k] = (m[k] || 0) + 1; return m; }, {});
-  const classRank = (c) => { const i = CLASS_ORDER.indexOf(c); return i === -1 ? (c === NO_CLASS ? 999 : 500) : i; };
-  const friendNames = () => state.friends.map((f) => f.trim().toLowerCase()).filter(Boolean);
-  const isFriend = (p) => { const n = p.name.toLowerCase(); return friendNames().some((f) => n.includes(f)); };
-  const matches = (p) => (!state.div || p.div === state.div) && (!state.cls || p.cls === state.cls);
   const filtering = () => !!(state.div || state.cls);
 
   // ---------- Squad suggestions ----------
   // Target = the Division / Class picked with the chips. Only squads with open slots qualify.
   // Score: same-Division shooters count most; then Class fit ("similar" = within one level,
-  // "stronger" = above the target class). Friends add a small bonus.
-  function suggest(d) {
-    if (!filtering()) return { ranks: {} };
-    const lv = state.cls ? LEVEL[state.cls] : null;
-    const scores = {};
-    d.squads.forEach((s, i) => {
-      if (s.open <= 0) return;
+  // "stronger" = above the target Class). Friends add a small bonus. Top 3 per group
+  // (e.g. match day and set-up day are separate choices).
+  function suggest(squads) {
+    const ranks = new Map();
+    if (!filtering()) return ranks;
+    const target = state.cls ? classLevel(state.cls) : undefined;
+    const groups = new Map();
+    for (const s of squads) {
+      if (s.open <= 0) continue;
       const pool = state.div ? s.people.filter((p) => p.div === state.div) : s.people;
       let fit = 0;
-      if (lv) {
-        pool.forEach((p) => {
-          const l = LEVEL[p.cls];
-          if (!l) return;
-          if (state.mode === 'stronger' ? l > lv : Math.abs(l - lv) <= 1) fit += 1;
-        });
-      } else if (state.cls) {
+      if (target) {
+        fit = pool.filter((p) => {
+          const level = classLevel(p.cls);
+          return level && (state.mode === 'stronger' ? level > target : Math.abs(level - target) <= 1);
+        }).length;
+      } else if (state.cls) { // U, X, unknown: no level, so only the same Class fits
         fit = pool.filter((p) => p.cls === state.cls).length;
       }
-      scores[i] = (state.div ? pool.length * 2 : 0) + fit * 3 + s.people.filter(isFriend).length;
-    });
-    // Rank within each group (e.g. match day vs. set-up day are separate choices)
-    const ranks = {};
-    const groups = {};
-    Object.keys(scores).filter((i) => scores[i] > 0).forEach((i) => { (groups[d.squads[i].group] = groups[d.squads[i].group] || []).push(i); });
-    Object.values(groups).forEach((ids) => ids
-      .sort((a, b) => scores[b] - scores[a] || d.squads[b].open - d.squads[a].open)
-      .slice(0, 3).forEach((i, n) => { ranks[i] = n + 1; }));
-    return { ranks };
+      const score = (state.div ? pool.length * 2 : 0) + fit * 3 + s.people.filter((p) => p.friend).length;
+      if (score > 0) groups.set(s.group, (groups.get(s.group) || []).concat({ s, score }));
+    }
+    for (const list of groups.values()) {
+      list.sort((a, b) => b.score - a.score || b.s.open - a.s.open).slice(0, 3).forEach((x, n) => ranks.set(x.s, n + 1));
+    }
+    return ranks;
   }
 
-  // ---------- Watched squads: alert when a slot opens ----------
-  // Read the page title lazily (it may not be set yet when the script starts) and strip our own prefix
+  // ---------- Watched squads ----------
+  const labelId = (label) => (label.match(/^.*?squad\s*#?\s*\d+[a-z]?\b/i) || [''])[0].toLowerCase();
+
+  // Squads a stored entry stands for: same key; else same label (0.3.6 entries, other page);
+  // else same "… Squad N" start, when only the rest of the label changed.
+  function watchTargets(entry, squads) {
+    const exact = squads.filter((s) => s.key === entry);
+    if (exact.length) return exact;
+    const [label, group] = entry.split(KEY_SEP);
+    let hits = squads.filter((s) => s.label === label);
+    const id = labelId(label);
+    if (!hits.length && id) hits = squads.filter((s) => labelId(s.label) === id);
+    const inGroup = hits.filter((s) => group && s.group === group);
+    return inGroup.length ? inGroup : hits;
+  }
+
+  // A squad with a free-form name was renamed: same number of squads, a new name at the same place
+  let lastKeys = strings(session.get(ORDER_KEY));
+  function followRenames(squads) {
+    const keys = squads.map((s) => s.key);
+    if (keys.length === lastKeys.length) {
+      const watch = state.watch.map((w) => {
+        const at = lastKeys.indexOf(w);
+        return at >= 0 && !lastKeys.includes(keys[at]) && !watchTargets(w, squads).length ? keys[at] : w;
+      });
+      if (watch.some((w, i) => w !== state.watch[i])) { state.watch = watch; store.set(WATCH_KEY, watch); }
+    }
+    if (keys.join('\n') !== lastKeys.join('\n')) { lastKeys = keys; session.set(ORDER_KEY, keys); }
+  }
+
+  function toggleWatch(key) {
+    const squads = current.squads;
+    const watched = new Set();
+    for (const w of strings(store.get(WATCH_KEY, []))) { // read again: another tab may have changed it
+      const targets = watchTargets(w, squads);
+      if (targets.some((s) => s.key === key)) targets.forEach((s) => watched.add(s.key)); // may stand for several squads
+      else watched.add(w);
+    }
+    if (!watched.delete(key)) watched.add(key);
+    state.watch = [...watched];
+    store.set(WATCH_KEY, state.watch);
+  }
+
+  const alertName = (s) => s.label + (s.key !== s.label && s.group ? ` (${s.group})` : '');
+
+  // The site's own title comes back when nothing is open; it may also change under us
   let baseTitle = '';
-  const getBase = () => baseTitle || (baseTitle = document.title.replace(/^● Open slot: .*? – /, ''));
-  function watchAlerts(d) {
-    const base = getBase();
-    const hits = d.squads.filter((s) => state.watch.includes(s.label) && s.open > 0);
-    document.title = hits.length ? `● Open slot: ${hits.map((s) => s.label).join(', ')} – ${base}` : base;
-    return hits;
+  let ourTitle = null;
+  function updateTitle(alerts) {
+    if (document.title !== ourTitle) baseTitle = document.title;
+    const want = alerts.length ? `● Open slot: ${alerts.map(alertName).join(', ')} – ${baseTitle}` : baseTitle;
+    if (document.title !== want) document.title = want;
+    ourTitle = document.title;
   }
 
   // Remember the start Stage of your squad ("I am" from the results pages) for the results page
   function rememberStart(d) {
-    if (PAGE !== 'squadding') return; // the registration page title is not the match name
-    const me = String(LS.get('me', '') || '').trim().toLowerCase();
-    const s = d.squads.find((q) => q.mine) || (me && d.squads.find((q) => q.people.some((p) => p.name.toLowerCase().includes(me))));
-    if (!s || !s.start) return;
-    const map = LS.get('squadStart', {});
-    const k = matchKey(getBase());
-    if (!k) return;
-    if (map[k] !== s.start) { map[k] = s.start; LS.set('squadStart', map); }
+    if (REGISTER) return; // that page's title is not the match name
+    const isMe = meMatcher(store.get('me', ''));
+    const mine = d.squads.filter((s) => s.start && s.people.some((p) => isMe(p.name)));
+    const exact = mine.filter((s) => s.people.some((p) => isMe.exact(p.name)));
+    const starts = new Set((exact.length ? exact : mine).map((s) => s.start));
+    const key = matchNameKey(baseTitle);
+    if (starts.size !== 1 || !key) return; // nobody, or namesakes on different Stages: don't guess
+    const [start] = starts;
+    const map = store.get('squadStart', {}) || {};
+    if (map[key] !== start) store.set('squadStart', { ...map, [key]: start });
   }
 
-  // ---------- Page decoration (tags, highlight, per-squad line) ----------
+  // ---------- DOM writes that do nothing when nothing changed ----------
+  const lastHtml = new WeakMap();
+  function setHtml(el, html) {
+    if (lastHtml.get(el) === html) return;
+    el.innerHTML = html;
+    lastHtml.set(el, html);
+  }
+  function setText(el, text) { if (el.textContent !== text) el.textContent = text; }
+  function setAttr(el, name, value) { if (el.getAttribute(name) !== value) el.setAttribute(name, value); }
+  function setHidden(el, on) { if (el.hidden !== on) el.hidden = on; }
+  // classList.toggle(name, force) only writes when the class really changes
+
+  // Keeps one node per key, in order, so focus and scroll position survive an update
+  function keyedList(parent, create, update) {
+    let nodes = new Map();
+    return (items) => {
+      const next = new Map(items.map((it) => [it.key, nodes.get(it.key) || create(it)]));
+      nodes.forEach((n, k) => { if (!next.has(k)) n.remove(); });
+      nodes = next;
+      let at = parent.firstChild;
+      for (const it of items) {
+        const n = nodes.get(it.key);
+        update(n, it);
+        if (n === at) at = at.nextSibling;
+        else parent.insertBefore(n, at);
+      }
+    };
+  }
+
+  // ---------- Page decoration: tags, highlights, line per squad ----------
   const PAGE_CSS = `
-  .psp-sq-tag{display:inline-block;margin-left:4px;padding:0 4px;border-radius:3px;font:600 10px/15px -apple-system,Segoe UI,Roboto,sans-serif;color:#fff;vertical-align:1px;white-space:nowrap}
+  .psp-sq-tag{display:inline-block;margin-left:4px;padding:0 4px;border-radius:3px;font:600 10px/15px -apple-system,"Segoe UI",Roboto,sans-serif;color:#fff;vertical-align:1px;white-space:nowrap}
   .psp-sq-tag .c{margin-left:3px;padding-left:3px;border-left:1px solid rgba(255,255,255,.5)}
+  .psp-sq-orig{display:none}
   .psp-sq-dim{opacity:.28}
   .psp-sq-hit{background:#fef08a;border-radius:3px}
   .psp-sq-friend{outline:2px solid #1d4ed8;outline-offset:1px;border-radius:3px;font-weight:700}
   .psp-sq-fbox{box-shadow:0 0 0 2px #1d4ed8 inset;border-radius:4px}
-  .psp-sq-pick{box-shadow:0 0 0 2px #16a34a inset;border-radius:4px}
+  .psp-sq-pick{box-shadow:0 0 0 2px #15803d inset;border-radius:4px}
   .psp-sq-full{opacity:.35}
-  .psp-sq-line{display:block;margin:2px 0 4px;font:11px/1.35 -apple-system,Segoe UI,Roboto,sans-serif;color:#6b7280}
+  .psp-sq-line{display:block;margin:2px 0 4px;font:11px/1.35 -apple-system,"Segoe UI",Roboto,sans-serif;color:#4b5563}
   .psp-sq-line b{color:#1f2937}
-  .psp-sq-line .pick{color:#16a34a;font-weight:700}
+  .psp-sq-line .pick{color:#166534;font-weight:700}
   `;
-  function ensurePageCss() {
-    if (document.getElementById('psp-sq-css')) return;
-    const st = document.createElement('style');
-    st.id = 'psp-sq-css';
-    st.textContent = PAGE_CSS;
-    document.head.appendChild(st);
+  const MARKS = ['psp-sq-friend', 'psp-sq-hit', 'psp-sq-dim'];
+  const BOX_MARKS = ['psp-sq-fbox', 'psp-sq-pick', 'psp-sq-full'];
+  const MARKED = ['psp-sq-tag', 'psp-sq-line', ...MARKS, ...BOX_MARKS].map((c) => '.' + c).join();
+  const tags = new WeakMap(); // name element -> our tag
+  const lines = new WeakMap(); // squad box -> our line
+
+  function pageSpan(cls) {
+    const el = document.createElement('span');
+    el.className = `${cls} notranslate`;
+    el.setAttribute('translate', 'no');
+    return el;
   }
 
-  // Division colors: same order as the panel chips (most shooters first)
-  function divColors(ppl) {
-    const dc = countBy(ppl, (p) => p.div);
-    const out = {};
-    Object.keys(dc).sort((a, b) => dc[b] - dc[a] || a.localeCompare(b)).forEach((k, i) => { out[k] = PALETTE[i % PALETTE.length]; });
-    return out;
+  // The registration page prints "Name - Division / Class": keep that text, hidden, and show the tag instead
+  function hideInlineMeta(el) {
+    if (el.querySelector('.psp-sq-orig')) return;
+    const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let from = null;
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+      if (n.parentElement.closest('.psp-sq-tag')) continue;
+      const m = n.data.match(/^[^]*(?=\s-\s)/);
+      if (m) from = [n, m[0].length];
+    }
+    if (!from) return;
+    const range = document.createRange();
+    range.setStart(...from);
+    const tag = el.querySelector(':scope > .psp-sq-tag');
+    if (tag) range.setEndBefore(tag); else range.setEnd(el, el.childNodes.length);
+    const orig = document.createElement('span');
+    orig.className = 'psp-sq-orig';
+    try { range.surroundContents(orig); } catch (e) { /* text is split across elements: leave it visible */ }
   }
 
-  function decorate(d, sug) {
-    ensurePageCss();
-    document.querySelectorAll('.psp-sq-line, .psp-sq-tag').forEach((n) => n.remove());
-    const colors = divColors(d.people);
-    d.squads.forEach((s, i) => {
-      const rank = sug.ranks[i];
-      const hasFriend = s.mine || s.people.some(isFriend);
-      s.box.classList.toggle('psp-sq-fbox', hasFriend);
-      s.box.classList.toggle('psp-sq-pick', !!rank && !hasFriend);
+  function decorate(d, ranks, colors) {
+    if (!document.getElementById('psp-sq-css')) {
+      const st = document.createElement('style');
+      st.id = 'psp-sq-css';
+      st.textContent = PAGE_CSS;
+      document.head.appendChild(st);
+    }
+    const live = new Set();
+    for (const s of d.squads) {
+      const rank = ranks.get(s);
+      const friend = s.mine || s.people.some((p) => p.friend);
+      live.add(s.box);
+      s.box.classList.toggle('psp-sq-fbox', friend);
+      s.box.classList.toggle('psp-sq-pick', !!rank && !friend);
       s.box.classList.toggle('psp-sq-full', state.openOnly && s.open <= 0);
-      {
-        const dc = Object.entries(countBy(s.people, (p) => p.div)).sort((a, b) => b[1] - a[1]);
-        const line = document.createElement('span');
-        line.className = 'psp-sq-line notranslate';
-        line.setAttribute('translate', 'no');
-        const hit = filtering() ? ` · <b>${s.people.filter(matches).length} match</b>` : '';
-        const pick = rank ? ` · <span class="pick">Pick #${rank}</span>` : '';
-        line.innerHTML = `<b>${s.people.length}/${s.cap}</b>${hit}${pick}<br>${dc.map(([k, n]) => `${esc(abbr(k))} ${n}`).join(' · ')}`;
-        s.putLine(line);
+
+      let line = lines.get(s.box);
+      if (!line) lines.set(s.box, line = pageSpan('psp-sq-line'));
+      const mix = [...countBy(s.people, 'div')].sort((a, b) => b[1] - a[1]).map(([k, n]) => `${esc(divAbbr(k))} ${n}`).join(' · ');
+      setHtml(line, `<b>${s.people.length}/${s.cap}</b>${filtering() ? ` · <b>${s.people.filter((p) => p.hit).length} match</b>` : ''}` +
+        `${rank ? ` · <span class="pick">Pick #${rank}</span>` : ''}<br>${mix}`);
+      if (!s.box.contains(line)) s.putLine(line);
+      live.add(line);
+
+      for (const p of s.people) {
+        const dim = filtering() && !p.hit;
+        live.add(p.el);
+        p.el.classList.toggle('psp-sq-friend', p.friend);
+        p.el.classList.toggle('psp-sq-hit', filtering() && p.hit);
+        p.el.classList.toggle('psp-sq-dim', dim);
+        if (p.inline) hideInlineMeta(p.el);
+        let tag = tags.get(p.el);
+        if (!tag) tags.set(p.el, tag = pageSpan('psp-sq-tag'));
+        const color = colors.get(p.div);
+        if (tag.dataset.color !== color) { tag.dataset.color = color; tag.style.background = color; }
+        setAttr(tag, 'title', `${p.div} / ${p.cls === NO_CLASS ? 'no class' : p.cls}`);
+        setHtml(tag, esc(divAbbr(p.div)) + (p.cls === NO_CLASS ? '' : `<span class="c">${esc(p.cls)}</span>`));
+        const inside = p.el.localName === 'li'; // no element around the name: the tag goes into the list item
+        tag.classList.toggle('psp-sq-dim', dim && !inside);
+        if (inside ? tag.parentNode !== p.el : !p.el.parentNode.contains(tag)) (inside ? p.el.append(tag) : p.el.after(tag));
+        live.add(tag);
       }
-      s.people.forEach((p) => {
-        p.el.classList.toggle('psp-sq-friend', isFriend(p));
-        p.el.classList.toggle('psp-sq-hit', filtering() && matches(p));
-        p.el.classList.toggle('psp-sq-dim', filtering() && !matches(p));
-        if (!s.tags) return;
-        // Registration page prints "Name - Division / Class": keep the text (hidden) and show the same tag as the squadding page
-        if (s.split && !p.el.dataset.pspSplit) {
-          const t = p.el.textContent.replace(/\s+/g, ' ').trim();
-          const k = t.lastIndexOf(' - ');
-          if (k > 0) {
-            p.el.innerHTML = `${esc(t.slice(0, k))}<span class="psp-sq-orig" style="display:none">${esc(t.slice(k))}</span>`;
-            p.el.dataset.pspSplit = '1';
-          }
-        }
-        // Division | Class right after the name, so no hover is needed
-        const tag = document.createElement('span');
-        tag.className = 'psp-sq-tag notranslate';
-        tag.setAttribute('translate', 'no');
-        tag.style.background = colors[p.div] || '#6b7280';
-        tag.title = `${p.div} / ${p.cls === NO_CLASS ? 'no class' : p.cls}`;
-        tag.innerHTML = `${esc(abbr(p.div))}${p.cls !== NO_CLASS ? `<span class="c">${esc(p.cls)}</span>` : ''}`;
-        if (filtering() && !matches(p)) tag.classList.add('psp-sq-dim');
-        p.el.insertAdjacentElement('afterend', tag);
-      });
-    });
+    }
+    // Leftovers: people who left, squads that went away, markup the site saved and put back
+    for (const el of document.querySelectorAll(MARKED)) {
+      if (live.has(el)) continue;
+      if (el.matches('.psp-sq-tag, .psp-sq-line')) el.remove();
+      else el.classList.remove(...MARKS, ...BOX_MARKS);
+    }
   }
 
   // ---------- Panel ----------
-  const CSS = `
-  :host{all:initial;display:block;margin:10px 0;clear:both}
-  .wrap{font:13px/1.4 -apple-system,Segoe UI,Roboto,sans-serif;color:#1f2937;background:#fff;border:1px solid #d6dbe3;border-radius:6px;padding:10px 12px;text-align:left}
-  *{box-sizing:border-box}
-  .bar{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center}
-  .brand{font-weight:700;color:#1d4ed8}
+  const PANEL_CSS = `
   .sum{color:#4b5563}
-  .sum b{color:#111827}
-  input[type=text]{font:inherit;padding:2px 6px;border:1px solid #c5ccd6;border-radius:4px;width:240px}
-  button{font:inherit;border:1px solid #c5ccd6;background:#f8fafc;border-radius:999px;padding:1px 10px;cursor:pointer;color:#1f2937}
+  .sum b,.focus b{color:#111827}
+  #friends{width:240px;max-width:100%}
   .reset{margin-left:auto}
   .alert{margin-top:8px;padding:6px 10px;border-radius:4px;background:#dcfce7;color:#14532d;font-weight:600}
   .row{display:flex;flex-wrap:wrap;gap:4px;align-items:center;margin-top:8px}
-  .row>span.lab{color:#6b7280;margin-right:2px;min-width:52px}
+  .lab{color:var(--muted);margin-right:2px;min-width:52px}
+  .row>div{display:contents}
   .chip{display:inline-flex;align-items:center;gap:5px}
   .chip i{display:inline-block;width:9px;height:9px;border-radius:2px}
-  .chip small{color:#6b7280}
-  .chip.on{background:#1d4ed8;border-color:#1d4ed8;color:#fff}
+  .chip.on i{box-shadow:0 0 0 1px #fff}
+  .chip small{color:var(--muted)}
   .chip.on small{color:#dbeafe}
-  .seg button.on{background:#16a34a;border-color:#16a34a;color:#fff}
+  .seg .btn.on{background:#15803d;border-color:#15803d;color:#fff}
   .focus{margin-top:8px;color:#374151}
-  .focus b{color:#111827}
   .scroll{overflow-x:auto;margin-top:10px}
+  h4{margin:0 0 4px;font-size:12px;color:#374151}
   table{border-collapse:collapse;font-size:12px;width:100%}
-  th,td{padding:3px 6px;border-bottom:1px solid #eef1f5;text-align:center;white-space:nowrap}
-  th{color:#6b7280;font-weight:600}
-  td.l,th.l{text-align:left}
-  tr.sq td.l{cursor:pointer}
-  tr.sq:hover td{background:#f8fafc}
+  th{padding:3px 6px}
+  td{padding:1px 6px}
+  th,td{border-bottom:1px solid #eef1f5;text-align:center;white-space:nowrap}
+  th{color:var(--muted);font-weight:600}
+  .l{text-align:left}
+  td.l{cursor:pointer}
+  .jump,.eye{font:inherit;color:inherit;border:0;background:none;padding:0;cursor:pointer;text-align:left}
+  .jump:hover{text-decoration:underline}
+  tr.sq:hover td{background:var(--soft)}
   tr.sq.fr td{background:#eff6ff}
   tr.sq.pk td{background:#f0fdf4}
-  .pk-badge{color:#16a34a;font-weight:700}
-  .grp{color:#9ca3af;font-size:11px}
-  .eye{border:0;background:none;padding:0 2px;cursor:pointer;opacity:.3;font-size:13px}
-  .eye.on{opacity:1}
+  .pk-badge{color:#15803d;font-weight:700}
+  .grp{color:var(--muted);font-size:11px}
+  .eye{padding:0 4px;font-size:13px;line-height:24px;opacity:.55;filter:grayscale(1)}
+  .eye.on{opacity:1;filter:none}
+  table:not(.flt) .m{display:none}
   .stack{display:flex;height:10px;border-radius:2px;overflow:hidden;min-width:110px;background:#f1f5f9}
   .stack i{display:block;height:100%}
-  .note{color:#6b7280;font-size:12px;margin-top:6px}
-  h4{margin:0 0 4px;font-size:12px;color:#374151}
-  .hidden{display:none}
+  @media (pointer:coarse){.eye,.jump{min-width:32px;min-height:32px}}
   `;
 
-  let host = null;
-  let ui = null;
+  const host = document.createElement('div');
+  host.id = HOST_ID;
+  host.className = 'notranslate';
+  host.setAttribute('translate', 'no');
+  const ui = host.attachShadow({ mode: 'open' });
+  ui.innerHTML = `<style>${UI_BASE_CSS}${PANEL_CSS}</style><div class="panel wrap">
+    <div class="bar">
+      <span class="brand">PS+ ${REGISTER ? 'Squads' : 'Squadding'}</span>
+      <span class="sum" id="sum"></span>
+      <label title="Names or name fragments, comma separated. Include yourself.">Friends <input type="text" id="friends" placeholder="e.g. Zheng, Smith" autocomplete="off" spellcheck="false"></label>
+      <label><input type="checkbox" id="openonly"> Only squads with open slots</label>
+      <button type="button" class="btn reset" id="reset" title="Clear the Division / Class highlight">Reset</button>
+      <button type="button" class="btn toggle" id="toggle" aria-controls="body"></button>
+    </div>
+    <div id="alert" role="status"></div>
+    <div id="body">
+      <div class="row" role="group" aria-label="Division"><span class="lab">Division</span><div id="divs"></div></div>
+      <div class="row" role="group" aria-label="Class"><span class="lab">Class</span><div id="clss"></div></div>
+      <div class="focus" id="focus"><b id="target"></b>: <span id="hits"></span> shooters in this match. Suggest squads with
+        <span class="seg" role="group" aria-label="Suggest squads with"><button type="button" class="btn" data-mode="similar">similar class</button>
+        <button type="button" class="btn" data-mode="stronger">stronger shooters</button></span>
+        <span id="nofit"> · no squad with open slots fits</span></div>
+      <div class="note" id="hint">Pick a Division and / or Class below to see the competition and get squad suggestions.</div>
+      <div class="scroll"><h4 id="cap">Squads</h4>
+        <table id="table" aria-labelledby="cap"><thead><tr><th aria-label="Watch"></th><th class="l">Squad</th><th>Filled</th><th>Division mix</th><th>Class mix</th><th class="m">Match</th></tr></thead><tbody id="rows"></tbody></table></div>
+      <div class="note">Tags after names = Division | Class. ★ = you / a friend. #1–#3 = suggested squads (green, per group). 👁 = watch a full squad; the tab title and this panel tell you when a slot opens (keep this tab open). Data comes from this page.</div>
+    </div></div>`;
+  const $ = (id) => ui.getElementById(id);
+  const [sumEl, friendsEl, openEl, toggleEl, alertEl, bodyEl, focusEl, hintEl, targetEl, hitsEl, noFitEl, tableEl] =
+    ['sum', 'friends', 'openonly', 'toggle', 'alert', 'body', 'focus', 'hint', 'target', 'hits', 'nofit', 'table'].map($);
+  const modeEls = [...ui.querySelectorAll('[data-mode]')];
 
-  function buildPanel(d) {
-    if (host && host.isConnected) return;
-    host = document.createElement('div');
-    host.id = 'psplus-squad';
-    host.className = 'notranslate';
-    host.setAttribute('translate', 'no');
-    ui = host.attachShadow({ mode: 'open' });
-    ui.innerHTML = `<style>${CSS}</style><div class="wrap">
-      <div class="bar">
-        <span class="brand">PS+ ${PAGE === 'register' ? 'Squads' : 'Squadding'}</span>
-        <span class="sum" id="sum"></span>
-        <label title="Names or name fragments, comma separated. Include yourself.">Friends <input type="text" id="friends" placeholder="e.g. Zheng, Smith" value="${esc(state.friends.join(', '))}"></label>
-        <label><input type="checkbox" id="openonly" ${state.openOnly ? 'checked' : ''}> Only squads with open slots</label>
-        <button type="button" class="reset" id="reset" title="Clear the Division / Class highlight">Reset</button>
-        <button type="button" class="toggle" id="toggle"></button>
-      </div>
-      <div id="alert"></div>
-      <div id="body"></div></div>`;
-    const first = PAGE === 'register'
-      ? (d.squads[0].box.closest('form') || d.squads[0].box)
-      : (d.squads[0].box.closest('.squadding') || d.squads[0].box);
-    first.parentNode.insertBefore(host, first);
-    ui.querySelector('#friends').addEventListener('input', (e) => {
-      state.friends = e.target.value.split(',').map((x) => x.trim()).filter(Boolean);
-      LS.set('sqFriends', state.friends);
-      render();
-    });
-    ui.querySelector('#openonly').addEventListener('change', (e) => { state.openOnly = e.target.checked; LS.set('sqOpenOnly', state.openOnly); render(); });
-    ui.querySelector('#reset').addEventListener('click', () => { state.div = null; state.cls = null; render(); });
-    ui.querySelector('#toggle').addEventListener('click', () => { LS.set('sqHide', !LS.get('sqHide', false)); render(); });
+  const press = (el, on) => { el.classList.toggle('on', on); setAttr(el, 'aria-pressed', String(on)); };
+
+  const chipList = (id, kind) => keyedList($(id), (c) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'chip';
+    b.dataset.k = kind;
+    b.dataset.v = c.key;
+    return b;
+  }, (b, c) => {
+    setHtml(b, `<i style="background:${c.color}"></i>${esc(c.text)} <small>${c.n}</small>`);
+    press(b, state[kind] === c.key);
+  });
+  const updateDivs = chipList('divs', 'div');
+  const updateClasses = chipList('clss', 'cls');
+
+  const updateRows = keyedList($('rows'), (r) => {
+    const tr = document.createElement('tr');
+    tr.className = 'sq';
+    tr.dataset.key = r.key;
+    tr.innerHTML = '<td><button type="button" class="eye">👁</button></td><td class="l"><button type="button" class="jump"></button></td>' +
+      '<td></td><td><div class="stack" role="img"></div></td><td><div class="stack" role="img"></div></td><td class="m"><b></b></td>';
+    return tr;
+  }, (tr, { s, rank, watched, divs, classes }) => {
+    const [eyeTd, nameTd, fillTd, divTd, clsTd, hitTd] = tr.cells;
+    const eye = eyeTd.firstChild;
+    const jump = nameTd.firstChild;
+    const friends = s.people.filter((p) => p.friend).map((p) => p.name);
+    tr.classList.toggle('fr', s.mine || !!friends.length);
+    tr.classList.toggle('pk', !!rank && !s.mine && !friends.length);
+    press(eye, watched);
+    setAttr(eye, 'aria-label', `Watch ${alertName(s)}`);
+    setAttr(eye, 'title', watched ? 'Stop watching' : 'Watch: alert when a slot opens (keep this tab open)');
+    setAttr(jump, 'title', friends.join(', ') || 'Click to jump to this squad');
+    setHtml(jump, `${esc(s.label)}${s.group ? ` <small class="grp">${esc(s.group)}</small>` : ''}${s.mine ? ' ★ you' : friends.length ? ' ★' : ''}` +
+      `${rank ? ` <span class="pk-badge">#${rank}</span>` : ''}`);
+    setText(fillTd, `${s.people.length}/${s.cap}`);
+    stack(divTd.firstChild, countBy(s.people, 'div'), divs);
+    stack(clsTd.firstChild, countBy(s.people, 'cls'), classes);
+    setText(hitTd.firstChild, String((filtering() && s.people.filter((p) => p.hit).length) || ''));
+  });
+
+  function stack(el, counts, chips) {
+    const parts = chips.filter((c) => counts.get(c.key));
+    const total = parts.reduce((n, c) => n + counts.get(c.key), 0);
+    setAttr(el, 'aria-label', parts.map((c) => `${c.text} ${counts.get(c.key)}`).join(', ') || 'Empty');
+    setHtml(el, parts.map((c) => `<i style="width:${(counts.get(c.key) / total) * 100}%;background:${c.color}" title="${esc(c.key)}: ${counts.get(c.key)}"></i>`).join(''));
   }
 
-  function stack(counts, order, colorOf) {
-    const total = order.reduce((s, k) => s + (counts[k] || 0), 0);
-    if (!total) return '<div class="stack"></div>';
-    return `<div class="stack">${order.filter((k) => counts[k]).map((k) =>
-      `<i style="width:${(counts[k] / total) * 100}%;background:${colorOf(k)}" title="${esc(k)}: ${counts[k]}"></i>`).join('')}</div>`;
+  // Division: most shooters first; Class: strongest first. A picked value stays visible when nobody is left in it.
+  function chipData(people) {
+    const count = (prop) => {
+      const m = countBy(people, prop);
+      if (state[prop] && !m.has(state[prop])) m.set(state[prop], 0);
+      return [...m];
+    };
+    return {
+      divs: count('div').sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+        .map(([key, n], i) => ({ key, n, text: key, color: DIV_COLORS[i % DIV_COLORS.length] })),
+      classes: count('cls').sort((a, b) => classRank(a[0]) - classRank(b[0]) || a[0].localeCompare(b[0]))
+        .map(([key, n]) => ({ key, n, text: className(key), color: classColor(key) })),
+    };
   }
 
-  function renderPanel(d, sug, alerts) {
-    const ppl = d.people;
-    const open = d.squads.reduce((s, q) => s + q.open, 0);
-    const dc = countBy(ppl, (p) => p.div);
-    const cc = countBy(ppl, (p) => p.cls);
-    const divs = Object.keys(dc).sort((a, b) => dc[b] - dc[a] || a.localeCompare(b));
-    const clss = Object.keys(cc).sort((a, b) => classRank(a) - classRank(b));
-    const divColor = divColors(ppl);
-    const clsColor = (c) => CLASS_COLOR[c] || '#cbd5e1';
-    const hit = ppl.filter(matches).length;
-    const fr = ppl.filter(isFriend);
+  function renderPanel(d, ranks, alerts, watched, { divs, classes }) {
+    const friends = d.people.filter((p) => p.friend).length;
+    const open = d.squads.reduce((n, s) => n + s.open, 0);
+    setHtml(sumEl, `<b>${d.people.length}</b> shooters · <b>${open}</b> open · <b>${d.squads.length}</b> squads` +
+      (friends ? ` · <b>${friends}</b> friend${friends > 1 ? 's' : ''}` : ''));
+    setHtml(alertEl, alerts.length
+      ? `<div class="alert">● Open slot in watched squad: ${alerts.map((s) => `${esc(alertName(s))} (${s.open})`).join(', ')}</div>` : '');
+    if (openEl.checked !== state.openOnly) openEl.checked = state.openOnly;
+    setText(toggleEl, state.hide ? 'Show details' : 'Hide details');
+    setAttr(toggleEl, 'aria-expanded', String(!state.hide));
+    setHidden(bodyEl, state.hide);
+    if (state.hide) return;
 
-    ui.querySelector('#sum').innerHTML = `<b>${ppl.length}</b> shooters · <b>${open}</b> open · <b>${d.squads.length}</b> squads` +
-      (fr.length ? ` · <b>${fr.length}</b> friend${fr.length > 1 ? 's' : ''}` : '');
-    ui.querySelector('#alert').innerHTML = alerts.length
-      ? `<div class="alert">● Open slot in watched squad: ${alerts.map((s) => `${esc(s.label)} (${s.open})`).join(', ')}</div>` : '';
-    const hide = LS.get('sqHide', false);
-    ui.querySelector('#toggle').textContent = hide ? 'Show details' : 'Hide details';
-    const body = ui.querySelector('#body');
-    body.classList.toggle('hidden', hide);
-    if (hide) return;
-
-    const chips = (list, counts, key, colorOf, label) => `<div class="row"><span class="lab">${label}</span>${list.map((k) =>
-      `<button type="button" class="chip${state[key] === k ? ' on' : ''}" data-k="${key}" data-v="${esc(k)}"><i style="background:${colorOf(k)}"></i>${esc(k === NO_CLASS ? 'No class' : k)} <small>${counts[k]}</small></button>`).join('')}</div>`;
-
-    // Focus line: competition for the picked Division / Class, and the suggestion mode
-    const target = [state.div, state.cls === NO_CLASS ? 'No class' : state.cls].filter(Boolean).join(' / ');
-    const focus = filtering()
-      ? `<div class="focus"><b>${esc(target)}</b>: ${hit} shooters in this match. Suggest squads with
-         <span class="seg"><button type="button" data-m="similar" class="${state.mode === 'similar' ? 'on' : ''}">similar class</button>
-         <button type="button" data-m="stronger" class="${state.mode === 'stronger' ? 'on' : ''}">stronger shooters</button></span>
-         ${Object.keys(sug.ranks).length ? '' : ' · no squad with open slots fits'}</div>`
-      : '<div class="note">Pick a Division and / or Class below to see the competition and get squad suggestions.</div>';
-
-    // Squads table
-    const sqRows = d.squads.map((s, i) => {
-      if (state.openOnly && s.open <= 0) return '';
-      const sd = countBy(s.people, (p) => p.div);
-      const sc = countBy(s.people, (p) => p.cls);
-      const n = s.people.filter(matches).length;
-      const f = s.people.filter(isFriend);
-      const star = s.mine ? ' ★ you' : f.length ? ' ★' : '';
-      const rank = sug.ranks[i];
-      const watched = state.watch.includes(s.label);
-      return `<tr class="sq${f.length || s.mine ? ' fr' : rank ? ' pk' : ''}" data-i="${i}">` +
-        `<td><button type="button" class="eye${watched ? ' on' : ''}" data-w="${esc(s.label)}" title="${watched ? 'Stop watching' : 'Watch: alert when a slot opens (keep this tab open)'}">👁</button></td>` +
-        `<td class="l" title="${esc(f.map((p) => p.name).join(', ') || 'Click to jump to this squad')}">${esc(s.label)}${s.group ? ` <small class="grp">${esc(s.group)}</small>` : ''}${star}${rank ? ` <span class="pk-badge">#${rank}</span>` : ''}</td>` +
-        `<td>${s.people.length}/${s.cap}</td>` +
-        `<td>${stack(sd, divs, (k) => divColor[k])}</td><td>${stack(sc, clss, clsColor)}</td>` +
-        `${filtering() ? `<td><b>${n || ''}</b></td>` : ''}</tr>`;
-    }).join('');
-    const squads = `<table><thead><tr><th></th><th class="l">Squad</th><th>Filled</th><th>Division mix</th><th>Class mix</th>${filtering() ? '<th>Match</th>' : ''}</tr></thead><tbody>${sqRows}</tbody></table>`;
-
-    body.innerHTML = chips(divs, dc, 'div', (k) => divColor[k], 'Division') + chips(clss, cc, 'cls', clsColor, 'Class') + focus +
-      `<div class="scroll"><h4>Squads</h4>${squads}</div>
-      <div class="note">Tags after names = Division | Class. ★ = you / a friend. #1–#3 = suggested squads (green, per group). 👁 = watch a full squad; the tab title and this panel tell you when a slot opens (keep this tab open). Data comes from this page.</div>`;
-
-    body.querySelectorAll('button.chip').forEach((b) => {
-      b.onclick = () => { const k = b.dataset.k; state[k] = state[k] === b.dataset.v ? null : b.dataset.v; render(); };
-    });
-    body.querySelectorAll('.seg button').forEach((b) => {
-      b.onclick = () => { state.mode = b.dataset.m; LS.set('sqMode', state.mode); render(); };
-    });
-    body.querySelectorAll('button.eye').forEach((b) => {
-      b.onclick = () => {
-        const w = b.dataset.w;
-        state.watch = state.watch.includes(w) ? state.watch.filter((x) => x !== w) : state.watch.concat(w);
-        LS.set(WKEY, state.watch);
-        render();
-      };
-    });
-    body.querySelectorAll('tr.sq td.l').forEach((td) => {
-      td.onclick = () => d.squads[+td.parentNode.dataset.i].box.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    });
+    updateDivs(divs);
+    updateClasses(classes);
+    setHidden(focusEl, !filtering());
+    setHidden(hintEl, filtering());
+    if (filtering()) {
+      setText(targetEl, [state.div, state.cls && className(state.cls)].filter(Boolean).join(' / '));
+      setText(hitsEl, String(d.people.filter((p) => p.hit).length));
+      setHidden(noFitEl, ranks.size > 0);
+      modeEls.forEach((b) => press(b, b.dataset.mode === state.mode));
+    }
+    tableEl.classList.toggle('flt', filtering());
+    updateRows(d.squads.filter((s) => !state.openOnly || s.open > 0)
+      .map((s) => ({ key: s.key, s, rank: ranks.get(s), watched: watched.has(s), divs, classes })));
   }
 
-  // ---------- Scheduling ----------
-  let mo = null;
+  // ---------- Input ----------
+  const caret = () => (ui.activeElement === friendsEl ? [friendsEl.selectionStart, friendsEl.selectionEnd] : null);
+  function restoreCaret(sel) {
+    friendsEl.focus({ preventScroll: true });
+    friendsEl.setSelectionRange(...sel);
+  }
+
+  function applyFriends() {
+    const friends = friendsEl.value.split(/[,，]/).map(squash).filter(Boolean);
+    if (friends.join() === state.friends.join()) return;
+    state.friends = friends;
+    store.set('sqFriends', friends);
+    render();
+  }
+  const showFriends = () => { friendsEl.value = state.friends.join(', '); };
+  showFriends();
+
+  const setPref = (prop, key, value) => { state[prop] = value; store.set(key, value); };
+
+  let typing = false;
+  friendsEl.addEventListener('focus', () => { typing = true; });
+  friendsEl.addEventListener('blur', () => setTimeout(() => { typing = ui.activeElement === friendsEl || (typing && !host.isConnected); })); // not when the site removed us
+  friendsEl.addEventListener('input', debounce(applyFriends, 150));
+  ui.addEventListener('change', (e) => {
+    if (e.target === friendsEl) applyFriends();
+    if (e.target === openEl) { setPref('openOnly', 'sqOpenOnly', openEl.checked); render(); }
+  });
+  ui.addEventListener('click', (e) => {
+    const row = e.target.closest('tr.sq');
+    const b = e.target.closest('button');
+    if (row && e.target.closest('td.l')) {
+      const s = current.squads.find((q) => q.key === row.dataset.key);
+      const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (s) s.box.scrollIntoView({ behavior: calm ? 'auto' : 'smooth', block: 'center' });
+      return;
+    }
+    if (!b) return;
+    if (row) toggleWatch(row.dataset.key);
+    else if (b.dataset.k) { state[b.dataset.k] = state[b.dataset.k] === b.dataset.v ? null : b.dataset.v; saveView(); }
+    else if (b.dataset.mode) setPref('mode', 'sqMode', b.dataset.mode);
+    else if (b === toggleEl) setPref('hide', 'sqHide', !state.hide);
+    else { state.div = null; state.cls = null; saveView(); } // Reset
+    render();
+  });
+
+  // ---------- Render ----------
+  let current = null; // last parsed page
+  let observer = null;
+
   function render() {
-    saveView();
     const d = parse();
-    if (!d) return;
-    if (mo) mo.disconnect(); // our own DOM writes should not retrigger us
-    const sug = suggest(d);
-    const alerts = watchAlerts(d);
+    if (!d) return; // squads not there (yet): keep what is shown
+    current = d;
+    followRenames(d.squads);
+    const watched = new Set(state.watch.flatMap((w) => watchTargets(w, d.squads)));
+    const alerts = d.squads.filter((s) => watched.has(s) && s.open > 0);
+    const ranks = suggest(d.squads);
+    const chips = chipData(d.people);
+    updateTitle(alerts);
     rememberStart(d);
-    buildPanel(d);
-    renderPanel(d, sug, alerts);
-    decorate(d, sug);
-    if (mo) observe();
-  }
-  let timer = null;
-  function observe() {
-    const anchor = PAGE === 'register' ? document.querySelector('label.radio') : document.querySelector('.squadding');
-    const root = (anchor && (anchor.closest('form') || anchor.parentNode)) || document.body;
-    mo = mo || new MutationObserver((list) => {
-      const ours = list.every((r) => [...r.addedNodes, ...r.removedNodes].every((n) => n.nodeType !== 1 || (n.className && /psp-sq-|psplus/.test(String(n.className) + n.id))));
-      if (ours) return;
-      clearTimeout(timer); timer = setTimeout(render, 300); // the site re-renders squads after (un)squadding
-    });
-    mo.observe(root, { childList: true, subtree: true });
+    if (!host.isConnected) {
+      const first = d.squads[0].box;
+      (first.closest(REGISTER ? 'form' : '.squadding') || first).before(host);
+      if (typing && document.activeElement === document.body) restoreCaret([friendsEl.selectionStart, friendsEl.selectionEnd]); // the site replaced the part we sit in
+    }
+    const focused = ui.activeElement;
+    renderPanel(d, ranks, alerts, watched, chips);
+    if (focused && focused !== ui.activeElement && focused.isConnected) focused.focus({ preventScroll: true }); // moved in its list
+    decorate(d, ranks, new Map(chips.divs.map((c) => [c.key, c.color])));
+    observer.takeRecords(); // our own writes
   }
 
-  const t0 = Date.now();
-  (function poll() {
-    if (parse()) { render(); observe(); return; }
-    if (Date.now() - t0 < 30000) setTimeout(poll, 400);
-  })();
-})();
+  // ---------- Follow the page ----------
+  const FLOATING = '.tooltip, .popover, .ui-tooltip'; // come and go on hover
+  const nearSquad = (el) => !!(el.closest(SQUAD) || el.querySelector(`:scope > ${SQUAD}`));
+  function relevant(rec) {
+    const at = rec.target.nodeType === 1 ? rec.target : rec.target.parentElement;
+    if (!at || at.closest(FLOATING)) return false;
+    if (rec.type === 'childList') {
+      const nodes = [...rec.addedNodes, ...rec.removedNodes];
+      const els = nodes.filter((n) => n.nodeType === 1);
+      if (els.length === nodes.length && els.every((n) => n.matches(FLOATING))) return false;
+      if (els.some((n) => n === host || n.contains(host) || n.matches(SQUAD) || n.querySelector(SQUAD))) return true;
+    }
+    return nearSquad(at);
+  }
 
-/* PractiScore Plus — content script
- * Reads the results table already on the page (#mainResultsTable). Makes no third-party requests.
- * Stage data is loaded through same-origin hidden iframes (?q_result=N).
- */
-(() => {
-  'use strict';
-  if (window.top !== window.self) return;
-  if (!/\/results\//i.test(location.pathname)) return; // results pages only; squadding has its own module
-  if (window.__psPlus) return;
+  // Render at once (before the browser paints, and also in a background tab), then at most every 150 ms
+  let pause = 0;
+  let again = false;
+  function refresh() {
+    if (pause) { again = true; return; }
+    pause = setTimeout(() => { pause = 0; if (again) { again = false; refresh(); } }, 150);
+    render();
+  }
+  observer = new MutationObserver((list) => { if (list.some(relevant)) refresh(); });
+  observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: [...TITLE_ATTRS, 'class'] });
+
+  function reloadPrefs() {
+    loadPrefs();
+    if (ui.activeElement !== friendsEl) showFriends();
+    render();
+  }
+  window.addEventListener('storage', (e) => { // the match open in another tab
+    if (e.storageArea === localStorage && (e.key === null || /^psplus_(sq(?!uad)|me$)/.test(e.key))) reloadPrefs();
+  });
+  window.addEventListener('pageshow', (e) => { if (e.persisted) reloadPrefs(); });
+
+  // The page reloads itself every minute: keep the text and caret of the field being typed in
+  window.addEventListener('pagehide', () => {
+    applyFriends();
+    const sel = caret();
+    session.set(DRAFT_KEY, sel && { text: friendsEl.value, sel });
+  });
+
+  render();
+  const draft = session.get(DRAFT_KEY);
+  const nav = performance.getEntriesByType('navigation')[0];
+  if (draft && host.isConnected && nav && nav.type === 'reload' && document.activeElement === document.body) {
+    friendsEl.value = draft.text;
+    restoreCaret(draft.sel);
+  }
+}
+
+// ---------- Entry: one script, one module per kind of page ----------
+if (window.top === window.self && !window.__psPlus) {
   window.__psPlus = true;
+  if (/^\/results\//i.test(location.pathname)) resultsModule();
+  else if (/^\/[^/]+\/(squadding|shooter\/[^/]+)\/?$/i.test(location.pathname)) squadModule();
+}
 
-  // ---------- Helpers ----------
-  const num = (s) => {
-    const v = parseFloat(String(s).replace(/[^0-9.\-]/g, ''));
-    return Number.isFinite(v) ? v : 0;
-  };
-  const esc = (s) =>
-    String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const LS = {
-    get(k, d) {
-      try {
-        const v = localStorage.getItem('psplus_' + k);
-        return v === null ? d : JSON.parse(v);
-      } catch (e) { return d; }
-    },
-    set(k, v) {
-      try { localStorage.setItem('psplus_' + k, JSON.stringify(v)); } catch (e) { /* ignore */ }
-    },
-  };
-  const SS = {
-    get(k) { try { return JSON.parse(sessionStorage.getItem('psplus_' + k)); } catch (e) { return null; } },
-    set(k, v) { try { sessionStorage.setItem('psplus_' + k, JSON.stringify(v)); } catch (e) { /* ignore */ }
-  },
-  };
-
-  const HIT_COLS = [
-    ['A', '#16a34a'], ['C', '#84cc16'], ['D', '#f59e0b'], ['M', '#dc2626'],
-    ['NS', '#7c3aed'], ['NPM', '#6b7280'], ['Proc', '#0ea5e9'],
-  ];
-
-  const state = {
-    me: LS.get('me', ''),
-    bars: LS.get('bars', true),
-    hideEmpty: LS.get('hideEmpty', true),
-    tab: LS.get('tab', 'rank'),
-    hideCharts: LS.get('hideCharts', false),
-    pMin: 0, pMax: 100, // % range (memory only; resets to all on reload)
-    showAll: false,
-    trendName: null,
-    startStage: null, // Stage value the squad started on (memory only); null = not picked yet
-  };
-
-  // ---------- Parse the results table ----------
-  function parseRows(doc) {
-    const t = doc.querySelector('#mainResultsTable');
-    if (!t || !t.tHead || !t.tBodies[0] || !t.tHead.rows[0]) return null;
-    const heads = [...t.tHead.rows[0].cells].map((c) => c.textContent.trim());
-    const idx = {};
-    heads.forEach((h, i) => { if (!(h in idx)) idx[h] = i; });
-    const rows = [...t.tBodies[0].rows]
-      .filter((r) => r.cells.length === heads.length)
-      .map((tr) => {
-        const cells = [...tr.cells];
-        const nc = cells[0].cloneNode(true);
-        nc.querySelectorAll('.badge,.label').forEach((n) => n.remove());
-        const raw = nc.textContent.trim();
-        const m = raw.match(/^(\d+)-([\s\S]*)$/);
-        const get = (h) => (idx[h] === undefined ? '' : cells[idx[h]].textContent.trim());
-        return {
-          tr, cells, get,
-          rank: m ? +m[1] : null,
-          final: num(get('Final')),
-          finalRaw: get('Final'),
-          extra: [['Pen', 'Pen'], ['Hit To Non-threat', 'HNT'], ['Procedural', 'Proc'], ['Miss', 'Miss']]
-            .filter(([h]) => num(get(h)) > 0).map(([h, n]) => n + ' ' + get(h)).join(' · '),
-          name: (m ? m[2] : raw).trim(),
-          mem: get('Mem #') || get('USPSA#'), // Steel Challenge calls it USPSA#
-          pct: num(get('%')),
-          psbl: num(get('% psbl')),
-          hf: num(get('HF')),
-          time: num(get('Time')),
-          pts: num(get('Pts')),
-          stgPts: num(get('Stg Pts')), // Stage view: match points earned on this Stage
-          div: get('Div'),
-          cls: get('Class'),
-          hits: Object.fromEntries(HIT_COLS.map(([k]) => [k, num(get(k))])),
-        };
-      });
-    // Metric: use the % column if present; otherwise (e.g. Time Plus) convert Final to % relative to the winner.
-    // Time Plus Stage views have no Final, only Time (the first Time column = time incl. penalties): use that.
-    let metric = null;
-    if (idx['%'] !== undefined) {
-      metric = { key: '%', col: idx['%'] };
-    } else if (idx['Final'] !== undefined || (idx['Time'] !== undefined && idx['HF'] === undefined)) {
-      const key = idx['Final'] !== undefined ? 'Final' : 'Time';
-      const val = (r) => (key === 'Final' ? r.final : r.time);
-      if (key === 'Time') rows.forEach((r) => { r.final = r.time; r.finalRaw = r.get('Time'); }); // treat Stage time as the Final
-      const pos = rows.filter((r) => val(r) > 0);
-      if (pos.length) {
-        const lower = val(pos[0]) <= val(pos[pos.length - 1]); // winner has the smaller value -> lower is better
-        const vals = pos.map(val);
-        const best = lower ? Math.min(...vals) : Math.max(...vals);
-        rows.forEach((r) => {
-          r.pct = val(r) > 0 ? (lower ? best / val(r) : val(r) / best) * 100 : 0;
-        });
-        metric = { key, col: idx[key], lower };
-      }
-    }
-    return { t, heads, idx, rows, metric };
-  }
-
-  const pctLabel = (r, d) =>
-    d.metric && d.metric.key !== '%' ? `${r.finalRaw} · ${r.pct.toFixed(1)}%` : `${r.pct.toFixed(2)}%`;
-
-  // Division is part of the key: in Steel Challenge one shooter can enter several Divisions
-  const keyOf = (r) => r.name.toLowerCase() + '|' + String(r.mem).toLowerCase() + '|' + String(r.div || '').toLowerCase();
-  const isMe = (r) => {
-    const q = state.me.trim().toLowerCase();
-    return !!q && (r.name.toLowerCase().includes(q) || String(r.mem).toLowerCase() === q);
-  };
-
-  // ---------- Styles ----------
-  const CSS = `
-  :host{all:initial;display:block;margin:10px 0;clear:both}
-  .psp-wrap-all{display:block;width:100%;font:13px/1.4 -apple-system,Segoe UI,Roboto,sans-serif;color:#1f2937;background:#fff;border:1px solid #d6dbe3;border-radius:6px;padding:10px 12px;text-align:left}
-  *{box-sizing:border-box}
-  .psp-bar{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center}
-  .psp-brand{font-weight:700;color:#1d4ed8}
-  .psp-type{font-size:11px;color:#1d4ed8;background:#e8effe;border-radius:999px;padding:0 8px}
-  .psp-type:empty{display:none}
-  .psp-reset{margin-left:auto}
-  .psp-range{display:flex;align-items:center;gap:6px}
-  .psp-range .trk{position:relative;width:180px;height:20px;touch-action:none;cursor:pointer}
-  .psp-range .trk::before{content:"";position:absolute;left:0;right:0;top:8px;height:4px;border-radius:2px;background:#dbe1ea}
-  .psp-range .fill{position:absolute;top:8px;height:4px;border-radius:2px;background:#1d4ed8}
-  .psp-range .th{position:absolute;top:2px;width:16px;height:16px;margin-left:-8px;border-radius:50%;background:#fff;border:2px solid #1d4ed8;box-sizing:border-box;cursor:grab;outline:none}
-  .psp-range .th:focus-visible{box-shadow:0 0 0 3px #bfdbfe}
-  .psp-range .val{min-width:84px;color:#6b7280}
-  .psp-range.on .val{color:#1d4ed8;font-weight:600}
-  [hidden]{display:none !important}
-  label{display:inline-flex;gap:5px;align-items:center;cursor:pointer}
-  input[type=text]{width:150px;padding:2px 6px;border:1px solid #c5ccd6;border-radius:4px;font:inherit}
-  .psp-chips{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
-  .psp-chips>span{color:#6b7280;margin-right:2px}
-  button,.psp-chip{font:inherit;border:1px solid #c5ccd6;background:#f8fafc;border-radius:999px;padding:1px 10px;cursor:pointer;color:#1f2937}
-  .psp-chip.on,.psp-tabs button.on{background:#1d4ed8;border-color:#1d4ed8;color:#fff}
-  .psp-tabs{display:flex;gap:6px;margin:10px 0 8px;border-top:1px solid #e5e7eb;padding-top:8px}
-  .psp-tabs button{border-radius:4px}
-  .psp-note{color:#6b7280;margin:4px 0}
-  .psp-row{display:grid;grid-template-columns:28px 190px minmax(160px,1fr) minmax(200px,1fr);gap:8px;align-items:center;padding:2px 4px;border-radius:4px}
-    .psp-row.me{background:#fef9c3}
-  .psp-row.nh{grid-template-columns:28px 190px minmax(160px,1fr) 150px}
-  .psp-row .r{color:#6b7280;text-align:right}
-  .psp-row .n{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .psp-row .n small{color:#6b7280;margin-left:6px}
-  .psp-pb{position:relative;height:18px;background:#eef2f7;border-radius:3px;overflow:hidden}
-  .psp-pb u{position:absolute;inset:0 auto 0 0;background:#3b82f6;border-radius:3px}
-  .psp-pb b{position:relative;padding-left:6px;font-weight:600;color:#0b1b3a;mix-blend-mode:normal;text-shadow:0 0 3px #fff,0 0 3px #fff}
-  .psp-hb{display:flex;height:10px;border-radius:3px;overflow:hidden;background:#eef2f7}
-  .psp-hb i{display:block;height:100%}
-  .psp-hs{color:#6b7280;font-size:11px}
-  .psp-legend{display:flex;flex-wrap:wrap;gap:10px;margin:2px 0 6px;color:#4b5563;font-size:12px}
-  .psp-legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px;vertical-align:-1px}
-  table.psp-heat{border-collapse:collapse;font-size:12px}
-  .psp-heat th,.psp-heat td{padding:3px 8px;border:1px solid #e5e7eb;text-align:center;white-space:nowrap}
-  .psp-heat th{background:#f3f4f6;font-weight:600}
-  .psp-heat td.nm{text-align:left;cursor:pointer;background:#fff}
-  .psp-heat tr.me td.nm{background:#fef9c3}
-  .psp-heat tfoot td{background:#f3f4f6;font-weight:600}
-  .psp-wrap{overflow-x:auto}
-  svg{width:100%;max-width:760px;height:auto}
-  select{font:inherit;padding:2px 4px}
-  .wi-grid{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;align-items:center;margin:6px 0}
-  .wi-grid input{width:84px;padding:2px 6px;border:1px solid #c5ccd6;border-radius:4px;font:inherit}
-  .wi-grid .lab{color:#6b7280}
-  .wi-big{font-size:15px;margin:8px 0 4px}
-  .wi-big b{font-size:17px}
-  .wi-up{color:#16a34a;font-weight:700}
-  .wi-down{color:#dc2626;font-weight:700}
-  table.wi-t{border-collapse:collapse;font-size:12px;margin-top:6px}
-  .wi-t th,.wi-t td{padding:2px 10px;border-bottom:1px solid #eef1f5;text-align:right;white-space:nowrap}
-  .wi-t td.l,.wi-t th.l{text-align:left}
-  .wi-t tr.me td{background:#fef9c3;font-weight:600}
-  .wi-t tr.passed td{color:#9ca3af}
-  `;
-
-  const PAGE_CSS = 'tr.psp-me td{background:#fef9c3 !important}';
-  function injectCss() {
-    if (document.getElementById('psplus-css')) return;
-    const s = document.createElement('style');
-    s.id = 'psplus-css';
-    s.textContent = PAGE_CSS;
-    document.head.appendChild(s);
-  }
-
-  // ---------- Table enhancements: data bars / highlight / hide empty columns ----------
-  function applyDecor(d) {
-    const pi = d.metric ? d.metric.col : undefined;
-    const qi = d.idx['% psbl'];
-    d.rows.forEach((r) => {
-      r.tr.classList.toggle('psp-me', isMe(r));
-      const bar = (i, color, val) => {
-        if (i === undefined) return;
-        const cell = r.cells[i];
-        const v = Math.max(0, Math.min(100, val));
-        cell.style.background = state.bars
-          ? `linear-gradient(90deg, ${color} ${v}%, transparent ${v}%)`
-          : '';
-      };
-      bar(pi, 'rgba(37,99,235,.30)', r.pct);
-      bar(qi, 'rgba(37,99,235,.14)', r.psbl);
-    });
-
-    let st = document.getElementById('psplus-hide');
-    if (!st) {
-      st = document.createElement('style');
-      st.id = 'psplus-hide';
-      document.head.appendChild(st);
-    }
-    let css = '';
-    if (state.hideEmpty && d.rows.length) {
-      d.heads.forEach((h, i) => {
-        if (i === 0) return;
-        if (d.rows.every((r) => r.cells[i].textContent.trim() === '')) {
-          const k = i + 1;
-          css += `#mainResultsTable tr>:nth-child(${k}),` +
-            `.dataTables_scrollHead table:not(.DTFC_Cloned) tr>:nth-child(${k}),` +
-            `.dataTables_scrollBody table:not(.DTFC_Cloned) tr>:nth-child(${k}){display:none !important}\n`;
-        }
-      });
-    }
-    if (st.textContent !== css) {
-      st.textContent = css;
-      setTimeout(() => window.dispatchEvent(new Event('resize')), 60);
-    }
-  }
-
-  // ---------- Panel skeleton ----------
-  let root, ui, tabBox, chipBox;
-  function buildPanel(d) {
-    if (root && root.isConnected) return;
-    injectCss();
-    root = document.createElement('div');
-    root.id = 'psplus';
-    ui = root.attachShadow({ mode: 'open' });
-    ui.innerHTML = `<style>${CSS}</style><div class="psp-wrap-all">
-      <div class="psp-bar">
-        <span class="psp-brand">PS+</span>
-        <span class="psp-type" id="psp-type"></span>
-        <label>I am <input type="text" id="psp-me" placeholder="Name or Mem #" value="${esc(state.me)}"></label>
-        <label><input type="checkbox" id="psp-bars" ${state.bars ? 'checked' : ''}> Data bars</label>
-        <label><input type="checkbox" id="psp-hide" ${state.hideEmpty ? 'checked' : ''}> Hide empty cols</label>
-        <span class="psp-range" id="psp-range" title="Drag the handles to filter by %. Example: drag the right end to 85 to hide anyone above 85%. % stays relative to the overall winner.">% <span class="trk"><i class="fill"></i><b class="th lo" tabindex="0"></b><b class="th hi" tabindex="0"></b></span><span class="val">All</span></span>
-        <span class="psp-chips" id="psp-chips"></span>
-        <button type="button" class="psp-reset" id="psp-reset" title="Reset everything: % range, Division, Class, Start Stage, trend pick, Top 40 / Show all">Reset</button>
-        <button type="button" class="psp-toggle" id="psp-toggle"></button>
-      </div>
-      <div class="psp-tabs" id="psp-tabs">
-        <button data-t="rank">Rank + hits</button>
-        <button data-t="heat">Stage heat map</button>
-        <button data-t="trend">Personal trend</button>
-        <button data-t="whatif">What if</button>
-      </div>
-      <div id="psp-body"></div></div>`;
-    const wrap = d.t.closest('.dataTables_wrapper') || d.t;
-    wrap.parentNode.insertBefore(root, wrap);
-    chipBox = ui.querySelector('#psp-chips');
-    tabBox = ui.querySelector('#psp-body');
-
-    ui.querySelector('#psp-me').addEventListener('input', (e) => {
-      state.me = e.target.value;
-      LS.set('me', state.me);
-      refresh();
-    });
-    ui.querySelector('#psp-bars').addEventListener('change', (e) => {
-      state.bars = e.target.checked; LS.set('bars', state.bars); refresh();
-    });
-    ui.querySelector('#psp-hide').addEventListener('change', (e) => {
-      state.hideEmpty = e.target.checked; LS.set('hideEmpty', state.hideEmpty); refresh();
-    });
-    ui.querySelector('#psp-reset').addEventListener('click', resetAll);
-    ui.querySelector('#psp-toggle').addEventListener('click', () => {
-      state.hideCharts = !state.hideCharts;
-      LS.set('hideCharts', state.hideCharts);
-      renderTab();
-    });
-    ui.querySelector('#psp-tabs').addEventListener('click', (e) => {
-      const b = e.target.closest('button[data-t]');
-      if (!b) return;
-      state.tab = b.dataset.t;
-      LS.set('tab', state.tab);
-      renderTab();
-    });
-  }
-
-  // ---------- Match type detection + per-type Division / Class order ----------
-  const CLASS_LETTERS = ['G', 'M', 'A', 'B', 'C', 'D', 'U', 'X'];
-  const TYPES = {
-    USPSA: {
-      class: CLASS_LETTERS,
-      tip: { G: 'Grandmaster', M: 'Master', U: 'Unclassified' },
-    },
-    IPSC: {
-      class: CLASS_LETTERS,
-      tip: { G: 'Grandmaster', M: 'Master', U: 'Unclassified' },
-    },
-    SCSA: { class: CLASS_LETTERS, tip: { G: 'Grandmaster', M: 'Master', U: 'Unclassified' } },
-    IDPA: {
-      class: ['DM', 'MA', 'EX', 'SS', 'MM', 'NV', 'UN'],
-      tip: { DM: 'Distinguished Master', MA: 'Master', EX: 'Expert', SS: 'Sharpshooter', MM: 'Marksman', NV: 'Novice', UN: 'Unclassified' },
-    },
-  };
-  // Small label next to the title, e.g. "USPSA 2026-10-04", "IDPA 2026-10-04", "TIME PLUS 2026-10-03"
-  function detectType() {
-    const smalls = [...document.querySelectorAll('.panel-heading small')].map((e) => e.textContent);
-    const sm = smalls.find((t) => /\d{4}-\d{2}-\d{2}/.test(t)) || smalls[0] || ''; // other <small> tags hold the club name
-    const label = sm.replace(/\d{4}-\d{2}-\d{2}/g, '').replace(/\s+/g, ' ').trim().toUpperCase();
-    let kind = TYPES[label] ? label : null;
-    if (!kind) { // label not recognised: infer from the Class options
-      const cls = [...(document.querySelector('#classLevel')?.options || [])].slice(1).map((o) => o.text.trim().toUpperCase());
-      if (cls.length && cls.every((c) => TYPES.IDPA.class.includes(c))) kind = 'IDPA';
-      else if (cls.length && cls.every((c) => CLASS_LETTERS.includes(c))) kind = 'USPSA';
-    }
-    return { kind, label: label || kind || '' };
-  }
-  // ---------- % range slider ----------
-  // Uses the page's own DataTables custom search, so the table and the fixed left column update together.
-  // % stays relative to the overall winner; it is not recomputed after filtering.
-  let pctCtx = null; // { col, key:'%'|'Final', best, lower }
-  let rangeInstalled = false;
-  const cellNum = (v) => {
-    const n = parseFloat(String(v == null ? '' : v).replace(/<[^>]*>/g, '').replace(/[^\d.\-]/g, ''));
-    return isNaN(n) ? null : n;
-  };
-  function installRangeFilter() {
-    if (rangeInstalled) return true;
-    const jq = window.jQuery;
-    if (!jq || !jq.fn || !jq.fn.dataTable || !jq.fn.dataTable.ext || !jq.fn.dataTable.ext.search) return false;
-    jq.fn.dataTable.ext.search.push((settings, row) => {
-      if (state.pMin <= 0 && state.pMax >= 100) return true;
-      if (!pctCtx || !settings.nTable || settings.nTable.id !== 'mainResultsTable') return true;
-      const v = cellNum(row[pctCtx.col]);
-      if (v === null) return true; // unreadable values are never hidden
-      let p = v;
-      if (pctCtx.key !== '%') {
-        if (v <= 0 || !pctCtx.best) return true;
-        p = (pctCtx.lower ? pctCtx.best / v : v / pctCtx.best) * 100;
-      }
-      return p >= state.pMin - 0.005 && p <= state.pMax + 0.005;
-    });
-    rangeInstalled = true;
-    return true;
-  }
-  function redrawTable() {
-    try { window.jQuery('#mainResultsTable').DataTable().draw(); } catch (e) { /* ignore */ }
-  }
-  function updatePctCtx(d) {
-    pctCtx = null;
-    if (!d.metric) return;
-    pctCtx = { col: d.metric.col, key: d.metric.key, best: 0, lower: !!d.metric.lower };
-    if (d.metric.key !== '%') {
-      try { // use all rows (ignoring filters) to find the best result
-        const vals = window.jQuery('#mainResultsTable').DataTable().column(d.metric.col).data().toArray()
-          .map(cellNum).filter((x) => x !== null && x > 0);
-        if (vals.length) pctCtx.best = pctCtx.lower ? Math.min(...vals) : Math.max(...vals);
-      } catch (e) { pctCtx = null; }
-    }
-  }
-  // Reset all view settings: % range, Division / Class / Category filters, start Stage, trend pick, row limit.
-  // Keeps "I am", the checkboxes and the chart on/off state.
-  function resetAll() {
-    state.pMin = 0; state.pMax = 100; state.startStage = null; state.trendName = null; state.showAll = false;
-    const changed = ['#divisionLevel', '#classLevel', '#categoryLevel']
-      .map((q) => document.querySelector(q)).filter((el) => el && el.selectedIndex > 0);
-    changed.forEach((el) => { el.selectedIndex = 0; });
-    redrawTable();
-    renderSlider();
-    // the site reloads results through one change event; the panel is rebuilt after that
-    if (changed.length) changed[0].dispatchEvent(new Event('change', { bubbles: true }));
-    else { renderChips(); renderTab(); }
-  }
-  function renderSlider() {
-    const box = ui.querySelector('#psp-range');
-    if (!box) return;
-    if (!pctCtx || !installRangeFilter()) { box.style.display = 'none'; return; }
-    box.style.display = '';
-    const trk = box.querySelector('.trk'), lo = box.querySelector('.lo'), hi = box.querySelector('.hi');
-    const fill = box.querySelector('.fill'), txt = box.querySelector('.val');
-    const full = () => state.pMin <= 0 && state.pMax >= 100;
-    const show = () => {
-      lo.style.left = state.pMin + '%'; hi.style.left = state.pMax + '%';
-      fill.style.left = state.pMin + '%'; fill.style.width = (state.pMax - state.pMin) + '%';
-      txt.textContent = full() ? 'All' : `${state.pMin}% – ${state.pMax}%`;
-      box.classList.toggle('on', !full());
-    };
-    const val = (e) => {
-      const r = trk.getBoundingClientRect();
-      return Math.max(0, Math.min(100, Math.round(((e.clientX - r.left) / r.width) * 100)));
-    };
-    const move = (which, v) => {
-      if (which === 'lo') state.pMin = Math.min(v, state.pMax); else state.pMax = Math.max(v, state.pMin);
-      show();
-    };
-    let drag = null;
-    trk.onpointerdown = (e) => {
-      const v = val(e);
-      drag = e.target === lo ? 'lo' : e.target === hi ? 'hi'
-        : (Math.abs(v - state.pMin) <= Math.abs(v - state.pMax) ? 'lo' : 'hi'); // clicking the track moves the nearest handle
-      trk.setPointerCapture(e.pointerId);
-      move(drag, v);
-      e.preventDefault();
-    };
-    trk.onpointermove = (e) => { if (drag) move(drag, val(e)); };
-    const end = () => { if (drag) { drag = null; redrawTable(); } };
-    trk.onpointerup = end; trk.onpointercancel = end;
-    [lo, hi].forEach((th) => {
-      const which = th === lo ? 'lo' : 'hi';
-      th.onkeydown = (e) => {
-        const dlt = e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? -1 : e.key === 'ArrowRight' || e.key === 'ArrowUp' ? 1 : 0;
-        if (!dlt) return;
-        move(which, (which === 'lo' ? state.pMin : state.pMax) + dlt * (e.shiftKey ? 10 : 1));
-        e.preventDefault(); redrawTable();
-      };
-    });
-    show();
-  }
-
-  // The match's own Division / Class lists: match_cats / match_cls embedded in the page
-  // match_cls runs low to high (U ... G); reversed for display.
-  let matchDef = null;
-  function readMatchDef() {
-    if (matchDef) return matchDef;
-    for (const sc of document.scripts) {
-      const t = sc.textContent;
-      if (t.length < 500 || !t.includes('match_cls')) continue;
-      const arr = (k) => {
-        const m = t.match(new RegExp(k + '\\\\?":\\s*(\\[[^\\]]*\\])'));
-        if (!m) return null;
-        try {
-          const v = JSON.parse(m[1].replace(/\\"/g, '"'));
-          return Array.isArray(v) ? v.map(String) : null;
-        } catch (e) { return null; }
-      };
-      const def = { cats: arr('match_cats'), cls: arr('match_cls') };
-      if (def.cats || def.cls) { matchDef = def; return def; }
-    }
-    return { cats: null, cls: null };
-  }
-  const normDiv = (t) => {
-    const x = t.trim().toLowerCase();
-    return x.includes('pistol caliber carbine') ? 'pcc' : x;
-  };
-
-  // Division / Class quick switch: drives the page's own dropdowns
-  function renderChips() {
-    const type = detectType();
-    const spec = type.kind ? TYPES[type.kind] : null;
-    const badge = ui.querySelector('#psp-type');
-    if (badge) {
-      badge.textContent = type.label;
-      const dd = readMatchDef();
-      badge.title = dd.cls
-        ? 'Auto-detected match type. Class order is read from this match\'s own configuration'
-        : (spec ? 'Auto-detected match type. No match configuration found, using the built-in Class order' : 'Auto-detected match type. No dedicated order, using the site order');
-    }
-    const groups = [['Division', '#divisionLevel', 'All Div', 'div'], ['Class', '#classLevel', 'All Class', 'class']];
-    chipBox.innerHTML = '';
-    groups.forEach(([label, sel, all, key]) => {
-      const s = document.querySelector(sel);
-      if (!s || s.options.length < 2) return;
-      const g = document.createElement('span');
-      g.className = 'psp-chips';
-      g.innerHTML = `<span>${label}</span>`;
-      // Only Class is sorted: match config > built-in type order > site order; unknown ones last
-      const def = readMatchDef();
-      let wantRaw;
-      if (key === 'div') {
-        wantRaw = []; // Division is not sorted; keep the site order
-      } else if (def.cls && def.cls.length) {
-        const isX = (c) => c.trim().toUpperCase() === 'X';
-        wantRaw = def.cls.filter((c) => !isX(c)).reverse().concat(def.cls.filter(isX));
-      } else {
-        wantRaw = spec ? spec.class : [];
-      }
-      const want = wantRaw.map(normDiv);
-      const rank = (i) => {
-        if (i === 0) return -1;
-        const k = want.indexOf(normDiv(s.options[i].text));
-        return k === -1 ? want.length + i : k;
-      };
-      const order = [...s.options].map((_, i) => i).sort((a, b) => rank(a) - rank(b));
-      order.forEach((i) => {
-        const o = s.options[i];
-        const c = document.createElement('button');
-        const tip = spec && key === 'class' ? spec.tip[o.text.trim().toUpperCase()] : '';
-        if (tip) c.title = tip;
-        c.type = 'button';
-        c.className = 'psp-chip' + (s.selectedIndex === i ? ' on' : '');
-        c.textContent = i === 0 ? all : o.text;
-        c.addEventListener('click', () => {
-          // clicking the active chip again clears it (back to "All")
-          s.selectedIndex = i !== 0 && s.selectedIndex === i ? 0 : i;
-          s.dispatchEvent(new Event('change', { bubbles: true }));
-        });
-        g.appendChild(c);
-      });
-      chipBox.appendChild(g);
-    });
-  }
-
-  // ---------- Tab 1: Rank + hit distribution ----------
-  function renderRank(d) {
-    const hitCols = HIT_COLS.filter(([k]) => d.idx[k] !== undefined);
-    const legend = hitCols.length
-      ? `<div class="psp-legend">${hitCols.map(([k, c]) => `<span><i style="background:${c}"></i>${k}</span>`).join('')}</div>`
-      : '';
-    const rows = state.showAll ? d.rows : d.rows.slice(0, 40);
-    const html = rows.map((r) => {
-      const total = hitCols.reduce((s, [k]) => s + r.hits[k], 0);
-      const seg = total
-        ? hitCols.filter(([k]) => r.hits[k]).map(([k, c]) =>
-            `<i style="width:${(r.hits[k] / total) * 100}%;background:${c}" title="${k} ${r.hits[k]}"></i>`).join('')
-        : '';
-      const txt = hitCols.filter(([k]) => r.hits[k]).map(([k]) => k + r.hits[k]).join(' ') || r.extra;
-      const sub = [r.div, r.cls].filter(Boolean).join(' · ');
-      const noHits = !hitCols.length;
-      return `<div class="psp-row${isMe(r) ? ' me' : ''}${noHits ? ' nh' : ''}">
-        <span class="r">${r.rank ?? ''}</span>
-        <span class="n" title="${esc(r.name)}">${esc(r.name)}<small>${esc(sub)}</small></span>
-        <span class="psp-pb"><u style="width:${Math.min(100, r.pct)}%"></u><b>${pctLabel(r, d)}</b></span>
-        ${noHits ? `<span class="psp-hs">${esc(txt)}</span>` : `<span><span class="psp-hb">${seg}</span><span class="psp-hs">${esc(txt)}</span></span>`}
-      </div>`;
-    }).join('');
-    const more = d.rows.length > 40
-      ? `<button type="button" id="psp-more">${state.showAll ? 'Top 40 only' : `Show all ${d.rows.length}`}</button>` : '';
-    tabBox.innerHTML = legend + (html || '<div class="psp-note">No data</div>') + more;
-    const mb = tabBox.querySelector('#psp-more');
-    if (mb) mb.onclick = () => { state.showAll = !state.showAll; renderTab(); };
-  }
-
-  // ---------- Stage data (hidden iframes) ----------
-  const stages = { vals: [], names: {}, rows: {}, done: 0, running: false, error: '', autostarted: false, gen: 0, search: location.search };
-  // Filters changed (e.g. the official Division dropdown switched via AJAX): Stage data is stale
-  function resetStages() {
-    stages.gen += 1;
-    stages.rows = {}; stages.done = 0; stages.running = false; stages.error = ''; stages.autostarted = false;
-    stages.search = location.search;
-  }
-
-  function stageList() {
-    const s = document.querySelector('#resultLevel');
-    if (!s) return [];
-    return [...s.options].map((o) => ({ val: o.value, text: o.text })).filter((o) => o.val !== '0');
-  }
-
-  // Stage views keep the page's current filters (q_division / q_class / q_category) and only swap q_result
-  function filterParams() {
-    const u = new URLSearchParams(location.search);
-    u.delete('q_result');
-    return u;
-  }
-  function stageUrl(val) {
-    const u = filterParams();
-    u.set('q_result', val);
-    return location.pathname + '?' + u.toString();
-  }
-  const scopeName = () => (filterParams().toString() ? 'the current filter' : 'the whole field');
-
-  function loadStage(val) {
-    const cacheKey = 'stage4:' + stageUrl(val); // stage4: rows also carry Stg Pts and Div
-    const hit = SS.get(cacheKey);
-    if (hit) return Promise.resolve(hit);
-    return new Promise((resolve, reject) => {
-      const f = document.createElement('iframe');
-      f.style.cssText = 'position:fixed;left:-9999px;top:0;width:1200px;height:800px;border:0;visibility:hidden';
-      f.setAttribute('aria-hidden', 'true');
-      f.tabIndex = -1;
-      const t0 = Date.now();
-      const tick = () => {
-        let doc;
-        try { doc = f.contentDocument; } catch (e) { f.remove(); return reject(e); }
-        const p = doc && parseRows(doc);
-        const sel = doc && doc.querySelector('#resultLevel');
-        if (p && p.rows.length && sel && sel.value === String(val)) {
-          const out = p.rows.map((r) => ({ name: r.name, mem: r.mem, div: r.div, pct: r.pct, hf: r.hf, time: r.time, pts: r.pts, stgPts: r.stgPts, final: r.final }));
-          f.remove();
-          SS.set(cacheKey, out);
-          return resolve(out);
-        }
-        if (Date.now() - t0 > 45000) { f.remove(); return reject(new Error('timeout')); }
-        setTimeout(tick, 500);
-      };
-      f.src = stageUrl(val);
-      document.body.appendChild(f);
-      setTimeout(tick, 1000);
-    });
-  }
-
-  async function loadAllStages(force) {
-    if (stages.running) return;
-    const gen = stages.gen;
-    const list = stageList();
-    if (!list.length) { stages.error = 'This match has no Stage view'; return; }
-    if (force) {
-      list.forEach((o) => { try { sessionStorage.removeItem('psplus_stage4:' + stageUrl(o.val)); } catch (e) { /* ignore */ } });
-      stages.rows = {};
-    }
-    stages.running = true;
-    stages.error = '';
-    stages.vals = list.map((o) => o.val);
-    list.forEach((o) => { stages.names[o.val] = o.text; });
-    stages.done = Object.keys(stages.rows).length;
-    renderTab();
-    const queue = list.filter((o) => !stages.rows[o.val]);
-    const worker = async () => {
-      while (queue.length && gen === stages.gen) {
-        const o = queue.shift();
-        let got = null;
-        let err = '';
-        try { got = await loadStage(o.val); } catch (e) { err = `Failed to load ${o.text.slice(0, 30)} (${e.message})`; }
-        if (gen !== stages.gen) return;
-        if (got) stages.rows[o.val] = got;
-        if (err) stages.error = err;
-        stages.done = Object.keys(stages.rows).length;
-        renderTab();
-      }
-    };
-    await Promise.all([worker(), worker(), worker()]);
-    if (gen !== stages.gen) return;
-    stages.running = false;
-    renderTab();
-  }
-
-  const shortStage = (text) => {
-    const m = text.match(/Stage\s+(\d+)\s*:?\s*(.*?)\s*(\(.*\))?$/i);
-    return m ? { n: 'S' + m[1], full: text } : { n: text.slice(0, 8), full: text };
-  };
-
-  function stageGate(d, fn) {
-    const list = stageList();
-    if (!list.length) { tabBox.innerHTML = '<div class="psp-note">This match has no Stage view.</div>'; return; }
-    if (stages.done < list.length) {
-      const note = stages.running
-        ? `Loading Stages ${stages.done}/${list.length} (about 5–10 s each)…`
-        : `Need to load results for ${list.length} Stages first.`;
-      tabBox.innerHTML = `<div class="psp-note">${note} ${esc(stages.error)}</div>` +
-        (stages.running ? '' : '<button type="button" id="psp-load">Load Stage data</button>');
-      const b = tabBox.querySelector('#psp-load');
-      if (b) b.onclick = () => loadAllStages(false);
-      if (!stages.running && !stages.error && !stages.autostarted) { stages.autostarted = true; loadAllStages(false); }
-      return;
-    }
-    fn(list);
-  }
-
-  // ---------- "Me" outside the current filter ----------
-  // When the filter (e.g. Carry Optics + C) does not include you, load your own row from the
-  // unfiltered Stage pages so the trend can still show where you would sit in this group.
-  const ME_OUT = '__me_outside__';
-  const meRef = { q: '', rows: {}, done: 0, running: false, error: '', gen: 0 };
-  function bareUrl(val) {
-    const u = new URLSearchParams(location.search);
-    ['q_division', 'q_class', 'q_category'].forEach((k) => u.delete(k));
-    u.set('q_result', val);
-    return location.pathname + '?' + u.toString();
-  }
-  function loadMeStage(val) {
-    const url = bareUrl(val);
-    const cacheKey = 'me2:' + state.me.trim().toLowerCase() + '|' + url;
-    const hit = SS.get(cacheKey);
-    if (hit) return Promise.resolve(hit);
-    return new Promise((resolve, reject) => {
-      const f = document.createElement('iframe');
-      f.style.cssText = 'position:fixed;left:-9999px;top:0;width:1200px;height:800px;border:0;visibility:hidden';
-      f.setAttribute('aria-hidden', 'true');
-      f.tabIndex = -1;
-      const t0 = Date.now();
-      const tick = () => {
-        let doc;
-        try { doc = f.contentDocument; } catch (e) { f.remove(); return reject(e); }
-        const p = doc && parseRows(doc);
-        const sel = doc && doc.querySelector('#resultLevel');
-        if (p && p.rows.length && sel && sel.value === String(val)) {
-          const r = p.rows.find(isMe);
-          const out = r ? { name: r.name, mem: r.mem, pct: r.pct, hf: r.hf, time: r.time, pts: r.pts, final: r.final } : { none: true };
-          f.remove();
-          SS.set(cacheKey, out);
-          return resolve(out);
-        }
-        if (Date.now() - t0 > 45000) { f.remove(); return reject(new Error('timeout')); }
-        setTimeout(tick, 500);
-      };
-      f.src = url;
-      document.body.appendChild(f);
-      setTimeout(tick, 1000);
-    });
-  }
-  async function loadMeStages() {
-    const q = state.me.trim().toLowerCase();
-    if (meRef.q !== q) { meRef.gen += 1; meRef.q = q; meRef.rows = {}; meRef.done = 0; meRef.running = false; meRef.error = ''; }
-    if (meRef.running) return;
-    const gen = meRef.gen;
-    const list = stageList();
-    meRef.running = true; meRef.error = '';
-    const queue = list.filter((o) => !meRef.rows[o.val]);
-    const worker = async () => {
-      while (queue.length && gen === meRef.gen) {
-        const o = queue.shift();
-        try { meRef.rows[o.val] = await loadMeStage(o.val); } catch (e) { meRef.error = `Failed to load ${o.text.slice(0, 30)} (${e.message})`; }
-        if (gen !== meRef.gen) return;
-        meRef.done = Object.keys(meRef.rows).length;
-        if (state.tab === 'trend') renderTab();
-      }
-    };
-    await Promise.all([worker(), worker(), worker()]);
-    if (gen !== meRef.gen) return;
-    meRef.running = false;
-    if (state.tab === 'trend') renderTab();
-  }
-  // Your Stage % as if you were in this group: your HF against the group's best HF (Final for Time Plus)
-  function meOutsidePct(val) {
-    const m = meRef.rows[val];
-    const a = stages.rows[val] || [];
-    if (!m || m.none || !a.length) return null;
-    const bestHF = Math.max(...a.map((r) => r.hf || 0));
-    if (m.hf > 0 && bestHF > 0) return (m.hf / bestHF) * 100;
-    const top = a.reduce((x, y) => (y.pct > x.pct ? y : x));
-    const bot = a.reduce((x, y) => (y.pct < x.pct ? y : x));
-    if (top.final > 0 && m.final > 0) {
-      const lower = top.final <= bot.final;
-      return (lower ? top.final / m.final : m.final / top.final) * 100;
-    }
-    return null;
-  }
-
-  // Squad starting stage: rotate the stage list so it begins where the shooters started
-  // Start Stage remembered from this match's squadding page (your squad name said "Stage N")
-  function autoStart(list) {
-    try {
-      const key = document.title.replace(/\s*\|\s*PractiScore.*$/i, '').replace(/\s+/g, ' ').trim().toLowerCase();
-      const n = (JSON.parse(localStorage.getItem('psplus_squadStart')) || {})[key];
-      const o = n && list.find((x) => shortStage(x.text).n === 'S' + n);
-      return o ? o.val : null;
-    } catch (e) { return null; }
-  }
-  const curStart = (list) => (state.startStage !== null ? state.startStage : autoStart(list) || list[0].val);
-  function orderStages(list) {
-    const cur = curStart(list);
-    const i = list.findIndex((o) => o.val === cur);
-    return i > 0 ? list.slice(i).concat(list.slice(0, i)) : list;
-  }
-  function startPicker(list) {
-    const cur = curStart(list);
-    const auto = state.startStage === null && autoStart(list);
-    const opts = list.map((o) => `<option value="${esc(o.val)}"${o.val === cur ? ' selected' : ''}>${esc(shortStage(o.text).n)}</option>`).join('');
-    return ` Start Stage${auto ? ' (from squadding)' : ''} <select id="psp-start" title="The Stage your squad started on. Columns follow the real shooting order.">${opts}</select>`;
-  }
-  function wireStart(list) {
-    const sel = tabBox.querySelector('#psp-start');
-    if (sel) sel.onchange = (e) => { state.startStage = e.target.value; renderTab(); };
-  }
-
-  const heatColor = (p) => `hsl(${Math.max(0, Math.min(100, p)) * 1.2} 65% 82%)`;
-
-  // ---------- Tab 2: Stage heat map ----------
-  function renderHeat(d) {
-    stageGate(d, (raw) => {
-      const list = orderStages(raw);
-      const byStage = list.map((o) => {
-        const m = new Map();
-        (stages.rows[o.val] || []).forEach((r) => m.set(keyOf(r), r));
-        return m;
-      });
-      const head = list.map((o) => { const s = shortStage(o.text); return `<th title="${esc(s.full)}">${esc(s.n)}</th>`; }).join('');
-      const colSum = list.map(() => ({ s: 0, n: 0 }));
-      const body = d.rows.map((r) => {
-        const vals = list.map((_, i) => { const x = byStage[i].get(keyOf(r)); return x ? x.pct : null; });
-        const present = vals.filter((v) => v !== null);
-        const best = present.length >= 3 ? Math.max(...present) : null;
-        const worst = present.length >= 3 ? Math.min(...present) : null;
-        const tds = vals.map((v, i) => {
-          if (v === null) return '<td>—</td>';
-          colSum[i].s += v; colSum[i].n += 1;
-          const x = byStage[i].get(keyOf(r));
-          const mark = v === best ? ' ▲' : v === worst ? ' ▼' : '';
-          return `<td style="background:${heatColor(v)}" title="HF ${x.hf} · Time ${x.time}">${v.toFixed(1)}${mark}</td>`;
-        }).join('');
-        return `<tr class="${isMe(r) ? 'me' : ''}"><td class="nm" data-name="${esc(r.name)}">${r.rank ?? ''} ${esc(r.name)}</td>${tds}<td><b>${r.pct.toFixed(1)}</b></td></tr>`;
-      }).join('');
-      const foot = `<tr><td class="nm">Average (${scopeName()})</td>` +
-        colSum.map((c) => `<td>${c.n ? (c.s / c.n).toFixed(1) : '—'}</td>`).join('') + '<td></td></tr>';
-      tabBox.innerHTML = `<div class="psp-note">Numbers are Stage % (relative to the Stage winner in ${scopeName()}). ▲ best ▼ worst. Click a name for the trend.
-        ${startPicker(raw)} <button type="button" id="psp-reload">Reload</button></div>
-        <div class="psp-wrap"><table class="psp-heat"><thead><tr><th>Shooter</th>${head}<th>Match</th></tr></thead>
-        <tbody>${body}</tbody><tfoot>${foot}</tfoot></table></div>`;
-      wireStart(raw);
-      tabBox.querySelector('#psp-reload').onclick = () => { stages.autostarted = true; loadAllStages(true); };
-      tabBox.querySelectorAll('td.nm[data-name]').forEach((td) => {
-        td.onclick = () => { state.trendName = td.dataset.name; state.tab = 'trend'; LS.set('tab', 'trend'); renderTab(); };
-      });
-    });
-  }
-
-  // ---------- Tab 3: Personal trend ----------
-  function lineChart(labels, series) {
-    const W = 720, H = 270, L = 36, R = 18, T = 14, B = 40;
-    const x = (i) => L + (labels.length === 1 ? (W - L - R) / 2 : (i * (W - L - R)) / (labels.length - 1));
-    const all = series.flatMap((s) => s.vals).filter((v) => v !== null);
-    const hi = Math.max(100, Math.ceil(Math.max(0, ...all) / 10) * 10); // axis grows if you beat the group's best
-    const y = (v) => T + (1 - v / hi) * (H - T - B);
-    let g = '';
-    [0, 25, 50, 75, 100].concat(hi > 100 ? [hi] : []).forEach((v) => {
-      g += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="#e5e7eb"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end" font-size="11" fill="#6b7280">${v}</text>`;
-    });
-    labels.forEach((lb, i) => { g += `<text x="${x(i)}" y="${H - B + 16}" text-anchor="middle" font-size="11" fill="#6b7280">${esc(lb)}</text>`; });
-    series.forEach((s) => {
-      const pts = s.vals.map((v, i) => (v === null ? null : [x(i), y(v), v]));
-      const path = pts.filter(Boolean).map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join(' ');
-      g += `<path d="${path}" fill="none" stroke="${s.color}" stroke-width="2" ${s.dash ? 'stroke-dasharray="5 4"' : ''}/>`;
-      pts.forEach((p) => {
-        if (!p) return;
-        g += `<circle cx="${p[0]}" cy="${p[1]}" r="3.5" fill="${s.color}"/>`;
-        if (!s.dash) g += `<text x="${p[0]}" y="${p[1] - 8}" text-anchor="middle" font-size="11" fill="${s.color}">${p[2].toFixed(1)}</text>`;
-      });
-    });
-    const lg = series.map((s, i) =>
-      `<g transform="translate(${L + i * 190},${H - 8})"><line x1="0" x2="22" y1="-4" y2="-4" stroke="${s.color}" stroke-width="2" ${s.dash ? 'stroke-dasharray="5 4"' : ''}/><text x="28" y="0" font-size="12" fill="#374151">${esc(s.name)}</text></g>`).join('');
-    return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Stage trend line chart">${g}${lg}</svg>`;
-  }
-
-  function renderTrend(d) {
-    stageGate(d, (raw) => {
-      const list = orderStages(raw);
-      const meIn = d.rows.find(isMe);
-      const canOut = !meIn && !!state.me.trim() && !!filterParams().toString();
-      if (!state.trendName || (state.trendName === ME_OUT && !canOut)) {
-        state.trendName = meIn ? meIn.name : canOut ? ME_OUT : (d.rows[0] || {}).name || '';
-      }
-      const out = canOut && state.trendName === ME_OUT;
-      const row = out ? null : d.rows.find((r) => r.name === state.trendName) || d.rows[0];
-      if (!out && !row) { tabBox.innerHTML = '<div class="psp-note">No data</div>'; return; }
-      let mine;
-      let status = '';
-      if (out) {
-        const total = stageList().length;
-        if (meRef.q !== state.me.trim().toLowerCase() || (!meRef.running && meRef.done < total && !meRef.error)) loadMeStages();
-        mine = list.map((o) => meOutsidePct(o.val));
-        const found = Object.values(meRef.rows).some((m) => m && !m.none);
-        if (meRef.running || meRef.done < total) status = `Loading your results ${meRef.done}/${total}…`;
-        else if (!found) status = `Could not find "${esc(state.me)}".`;
-        if (meRef.error) status += ' ' + esc(meRef.error);
-      } else {
-        mine = list.map((o) => {
-          const x = (stages.rows[o.val] || []).find((r) => keyOf(r) === keyOf(row));
-          return x ? x.pct : null;
-        });
-      }
-      const avg = list.map((o) => {
-        const a = stages.rows[o.val] || [];
-        return a.length ? a.reduce((s, r) => s + r.pct, 0) / a.length : null;
-      });
-      const label = out ? `${state.me.trim()} (outside filter)` : row.name;
-      const first = canOut ? `<option value="${ME_OUT}"${out ? ' selected' : ''}>★ Me (not in current filter)</option>` : '';
-      const opts = first + d.rows.map((r) => `<option value="${esc(r.name)}"${!out && r.name === row.name ? ' selected' : ''}>${r.rank ?? ''} ${esc(r.name)}</option>`).join('');
-      const info = out
-        ? `You are not in the current filter. Solid line: your HF scaled to the winner in ${scopeName()}. Dashed line: average of ${scopeName()}. ${status}`
-        : `Match ${row.pct.toFixed(2)}% · Solid line: this shooter. Dashed line: average of ${scopeName()}`;
-      tabBox.innerHTML = `<div class="psp-note">Shooter <select id="psp-who">${opts}</select>${startPicker(raw)}
-        ${info}</div>
-        <div class="psp-wrap">${lineChart(list.map((o) => shortStage(o.text).n), [
-          { name: label, color: '#2563eb', vals: mine },
-          { name: 'Average (' + scopeName() + ')', color: '#6b7280', vals: avg, dash: true },
-        ])}</div>`;
-      wireStart(raw);
-      tabBox.querySelector('#psp-who').onchange = (e) => { state.trendName = e.target.value; renderTab(); };
-    });
-  }
-
-  // ---------- Tab 4: What if ----------
-  // Change one or more of a shooter's Stage results and re-score the match.
-  //  HF mode (USPSA / IPSC): Stg Pts = HF / best HF on the Stage x Stage max points; total = sum of Stg Pts, higher wins.
-  //    If the new HF beats the Stage winner, everyone's points on that Stage shrink, exactly like the real scoring.
-  //  Time mode (Time Plus / IDPA / Steel Challenge, no HF): total = sum of Stage Final (or Stage Time), lower wins.
-  // Everything is relative to the current filter, same as the other Stage tabs.
-  const wi = { who: null, stage: null, edits: {} }; // edits[who][stageVal] = { pts, time } | { final }
-
-  function wiMode(list) {
-    const all = (f) => list.every((o) => (stages.rows[o.val] || []).some(f));
-    if (all((r) => r.hf > 0 && r.stgPts > 0)) return 'hf';
-    if (all((r) => r.final > 0 || r.time > 0)) return 'time'; // Final, or Stage Time (Time Plus / Steel Challenge)
-    return null;
-  }
-
-  // Returns everyone's total and rank, plus per-Stage detail for one shooter
-  function wiScore(list, mode, who, edits) {
-    const tot = {};
-    const name = {};
-    const div = {};
-    const done = {};
-    const stage = {};
-    list.forEach((o) => {
-      // A re-entry can list the same name twice on one Stage: keep them apart (name|mem, name|mem#2, ...)
-      const seen = {};
-      const keyed = (stages.rows[o.val] || []).map((r) => {
-        const k0 = keyOf(r);
-        seen[k0] = (seen[k0] || 0) + 1;
-        return seen[k0] > 1 ? Object.assign({}, r, { mem: `${r.mem}#${seen[k0]}` }) : r;
-      });
-      const rows = keyed;
-      const e = edits && edits[o.val];
-      if (mode === 'hf') {
-        const max = Math.max(0, ...rows.map((r) => r.stgPts || 0)); // Stage max = the Stage winner's points
-        const hfOf = (r) => (e && keyOf(r) === who ? (e.time > 0 ? e.pts / e.time : 0) : r.hf || 0);
-        const best = Math.max(0, ...rows.map(hfOf));
-        const order = rows.map(hfOf).sort((a, b) => b - a);
-        rows.forEach((r) => {
-          const k = keyOf(r);
-          const p = best > 0 ? (hfOf(r) / best) * max : 0;
-          name[k] = r.name; div[k] = r.div; tot[k] = (tot[k] || 0) + p; done[k] = (done[k] || 0) + 1;
-          if (k === who) stage[o.val] = { hf: hfOf(r), pct: best > 0 ? (hfOf(r) / best) * 100 : 0, pts: p, rank: order.indexOf(hfOf(r)) + 1, n: rows.length };
-        });
-      } else {
-        const fOf = (r) => (e && keyOf(r) === who ? e.final : (r.final > 0 ? r.final : r.time) || 0);
-        const pos = rows.map(fOf).filter((v) => v > 0).sort((a, b) => a - b);
-        rows.forEach((r) => {
-          const k = keyOf(r);
-          const f = fOf(r);
-          name[k] = r.name; div[k] = r.div; done[k] = (done[k] || 0) + (f > 0 ? 1 : 0); tot[k] = (tot[k] || 0) + (f > 0 ? f : 0);
-          if (k === who) stage[o.val] = { final: f, pct: f > 0 && pos.length ? (pos[0] / f) * 100 : 0, rank: f > 0 ? pos.indexOf(f) + 1 : null, n: pos.length };
-        });
-      }
-    });
-    const most = Math.max(0, ...Object.values(done));
-    const arr = Object.keys(tot).map((k) => ({ k, name: name[k], total: tot[k], full: done[k] === most }));
-    // Same name in several Divisions (Steel Challenge): add the Division so the rows can be told apart
-    const cnt = {};
-    arr.forEach((x) => { cnt[x.name] = (cnt[x.name] || 0) + 1; });
-    arr.forEach((x) => { if (cnt[x.name] > 1 && div[x.k]) x.name = `${x.name} · ${div[x.k]}`; });
-    // Time mode: shooters missing a Stage go to the bottom
-    arr.sort(mode === 'hf' ? (a, b) => b.total - a.total : (a, b) => (b.full - a.full) || (a.total - b.total));
-    const top = arr.length ? arr[0].total : 0;
-    arr.forEach((x, i) => {
-      x.rank = i + 1;
-      x.pct = mode === 'hf' ? (top > 0 ? (x.total / top) * 100 : 0) : (x.total > 0 && x.full ? (top / x.total) * 100 : 0);
-    });
-    const byKey = Object.fromEntries(arr.map((x) => [x.k, x]));
-    return { arr, byKey, stage };
-  }
-
-  function renderWhatIf(d) {
-    stageGate(d, (raw) => {
-      const list = orderStages(raw);
-      const mode = wiMode(raw);
-      if (!mode) {
-        tabBox.innerHTML = '<div class="psp-note">What if needs Hit Factor (USPSA / IPSC) or a time (Time Plus / IDPA / Steel Challenge) on every Stage. This match does not have them.</div>';
-        return;
-      }
-      const base0 = wiScore(raw, mode, null, null);
-      if (!base0.arr.length) { tabBox.innerHTML = '<div class="psp-note">No data</div>'; return; }
-      if (!wi.who || !base0.byKey[wi.who]) {
-        const me = d.rows.find(isMe);
-        wi.who = me && base0.byKey[keyOf(me)] ? keyOf(me) : base0.arr[0].k;
-      }
-      const base = wiScore(raw, mode, wi.who, null); // baseline with this shooter's per-Stage detail
-      if (!wi.stage || !raw.some((o) => o.val === wi.stage)) wi.stage = list[0].val;
-      const edits = wi.edits[wi.who] || (wi.edits[wi.who] = {});
-      const actual = (stages.rows[wi.stage] || []).find((r) => keyOf(r) === wi.who);
-      const e = edits[wi.stage];
-      if (actual && mode === 'time' && !(actual.final > 0)) actual.final = actual.time; // Stage Time stands in for Final
-      const stageOpts = list.map((o) => `<option value="${esc(o.val)}"${o.val === wi.stage ? ' selected' : ''}>${esc(shortStage(o.text).n)}${edits[o.val] ? ' *' : ''}</option>`).join('');
-      const whoOpts = base.arr.map((x) => `<option value="${esc(x.k)}"${x.k === wi.who ? ' selected' : ''}>${x.rank}. ${esc(x.name)}</option>`).join('');
-      const nf = (v, n) => (v > 0 ? (+v).toFixed(n) : '—');
-      let inputs = '';
-      if (!actual) {
-        inputs = '<div class="psp-note">This shooter has no result on this Stage.</div>';
-      } else if (mode === 'hf') {
-        inputs = `<div class="wi-grid">
-          <span class="lab">Actual</span><span>${nf(actual.pts, 0)} pts · ${nf(actual.time, 2)} s · HF ${nf(actual.hf, 4)} · ${actual.pct.toFixed(2)}% of the Stage</span>
-          <span class="lab">What if</span><span><input type="number" id="wi-pts" min="0" step="1" value="${e ? e.pts : actual.pts}"> pts
-            <input type="number" id="wi-time" min="0.01" step="0.01" value="${e ? e.time : actual.time}"> s → HF <b id="wi-hf"></b></span></div>`;
-      } else {
-        inputs = `<div class="wi-grid">
-          <span class="lab">Actual</span><span>${nf(actual.final, 2)} s</span>
-          <span class="lab">What if</span><span><input type="number" id="wi-final" min="0.01" step="0.01" value="${e ? e.final : actual.final}"> s (Stage time incl. penalties)</span></div>`;
-      }
-      tabBox.innerHTML = `<div class="psp-note">Shooter <select id="wi-who">${whoOpts}</select> Stage <select id="wi-stage">${stageOpts}</select>${startPicker(raw)}
-        <button type="button" id="wi-clear">Clear edits</button></div>${inputs}<div id="wi-out"></div>`;
-      wireStart(raw);
-      tabBox.querySelector('#wi-who').onchange = (ev) => { wi.who = ev.target.value; renderTab(); };
-      tabBox.querySelector('#wi-stage').onchange = (ev) => { wi.stage = ev.target.value; renderTab(); };
-      tabBox.querySelector('#wi-clear').onclick = () => { wi.edits[wi.who] = {}; renderTab(); };
-      const read = () => {
-        if (!actual) return;
-        if (mode === 'hf') {
-          const p = parseFloat(tabBox.querySelector('#wi-pts').value);
-          const t = parseFloat(tabBox.querySelector('#wi-time').value);
-          const hfEl = tabBox.querySelector('#wi-hf');
-          if (!(p >= 0) || !(t > 0)) { hfEl.textContent = '—'; return; }
-          hfEl.textContent = (p / t).toFixed(4);
-          if (p === actual.pts && Math.abs(t - actual.time) < 0.005) delete edits[wi.stage];
-          else edits[wi.stage] = { pts: p, time: t };
-        } else {
-          const f = parseFloat(tabBox.querySelector('#wi-final').value);
-          if (!(f > 0)) return;
-          if (Math.abs(f - actual.final) < 0.005) delete edits[wi.stage];
-          else edits[wi.stage] = { final: f };
-        }
-        const opt = [...tabBox.querySelector('#wi-stage').options].find((x) => x.value === wi.stage); // (CSS is our style string here)
-        if (opt) opt.textContent = shortStage(stages.names[wi.stage] || opt.textContent).n + (edits[wi.stage] ? ' *' : '');
-        wiOutput(d, raw, mode, base, edits);
-      };
-      tabBox.querySelectorAll('.wi-grid input').forEach((inp) => { inp.oninput = read; });
-      read();
-      wiOutput(d, raw, mode, base, edits);
-    });
-  }
-
-  function wiOutput(d, raw, mode, base, edits) {
-    const out = tabBox.querySelector('#wi-out');
-    if (!out) return;
-    const now = wiScore(raw, mode, wi.who, edits);
-    const b = base.byKey[wi.who];
-    const n = now.byKey[wi.who];
-    if (!b || !n) { out.innerHTML = ''; return; }
-    const diff = b.rank - n.rank;
-    const arrow = diff > 0 ? `<span class="wi-up">▲ ${diff}</span>` : diff < 0 ? `<span class="wi-down">▼ ${-diff}</span>` : '<span>±0</span>';
-    const totalTxt = mode === 'hf'
-      ? `Match pts ${b.total.toFixed(2)} → <b>${n.total.toFixed(2)}</b> (${n.total >= b.total ? '+' : ''}${(n.total - b.total).toFixed(2)})`
-      : `Total ${b.total.toFixed(2)} → <b>${n.total.toFixed(2)}</b> (${n.total >= b.total ? '+' : ''}${(n.total - b.total).toFixed(2)} s)`;
-    const bs = base.stage[wi.stage];
-    const ns = now.stage[wi.stage];
-    const stageTxt = bs && ns
-      ? `This Stage: ${bs.pct.toFixed(2)}% → ${ns.pct.toFixed(2)}% · Stage rank ${bs.rank || '—'} → ${ns.rank || '—'} of ${ns.n}`
-      : '';
-    const edited = Object.keys(edits);
-    // Neighbours in the new order: a few above and below, and the shooters you would pass
-    const passed = new Set(base.arr.filter((x) => x.rank < b.rank && now.byKey[x.k].rank > n.rank).map((x) => x.k));
-    const lo = Math.max(0, n.rank - 4);
-    const hi = Math.min(now.arr.length, n.rank + 3);
-    const rows = now.arr.slice(lo, hi).map((x) => {
-      const was = base.byKey[x.k].rank;
-      return `<tr class="${x.k === wi.who ? 'me' : passed.has(x.k) ? 'passed' : ''}"><td>${x.rank}</td><td class="l">${esc(x.name)}</td>` +
-        `<td>${mode === 'hf' ? x.total.toFixed(2) : x.total.toFixed(2) + ' s'}</td><td>${x.pct.toFixed(2)}%</td><td>${was !== x.rank ? `was ${was}` : ''}</td></tr>`;
-    }).join('');
-    // Sanity check: our recomputed totals vs the official match points on the page
-    let check = '';
-    if (mode === 'hf') {
-      let worst = 0;
-      d.rows.forEach((r) => { const x = base.byKey[keyOf(r)]; if (x && r.pts > 0) worst = Math.max(worst, Math.abs(x.total - r.pts)); });
-      if (worst > 0.5) check = `<div class="psp-note">Note: recomputed points differ from the official ones by up to ${worst.toFixed(2)} (e.g. DQ or match-level penalties), so treat the rank as an estimate.</div>`;
-    }
-    out.innerHTML = `<div class="wi-big">Rank ${b.rank} → <b>${n.rank}</b> of ${now.arr.length} ${arrow} · ${b.pct.toFixed(2)}% → <b>${n.pct.toFixed(2)}%</b></div>
-      <div class="psp-note">${totalTxt}${stageTxt ? ' · ' + stageTxt : ''}</div>
-      ${edited.length ? `<div class="psp-note">Edited: ${edited.map((v) => esc(shortStage(stages.names[v] || v).n)).join(', ')} (all edits count together)</div>` : '<div class="psp-note">Change points or time above to see where you would finish.</div>'}
-      <table class="wi-t"><thead><tr><th>#</th><th class="l">Shooter</th><th>${mode === 'hf' ? 'Match pts' : 'Total'}</th><th>%</th><th></th></tr></thead><tbody>${rows}</tbody></table>
-      ${check}
-      <div class="psp-note">Ranks are within ${scopeName()}. Pick your Division first to see your Division rank.</div>`;
-  }
-
-  // ---------- Scheduling ----------
-  let data = null;
-  function renderTab() {
-    if (!root || !data) return;
-    // Hide charts: collapse the tabs and everything below (Stage loading for the heat map is not triggered either)
-    ui.querySelector('#psp-tabs').hidden = state.hideCharts;
-    tabBox.hidden = state.hideCharts;
-    ui.querySelector('#psp-toggle').textContent = state.hideCharts ? 'Show charts' : 'Hide charts';
-    if (state.hideCharts) return;
-    ui.querySelectorAll('#psp-tabs button').forEach((b) => b.classList.toggle('on', b.dataset.t === state.tab));
-    if (state.tab === 'heat') renderHeat(data);
-    else if (state.tab === 'trend') renderTrend(data);
-    else if (state.tab === 'whatif') renderWhatIf(data);
-    else renderRank(data);
-  }
-
-  // When the site switches Division / Class via AJAX it replaces the whole results area:
-  // the panel is removed, the table is new, and the URL changes via pushState. So observe the whole body, not the old tbody.
-  let lastTable = null;
-  let lastSig = '';
-  function tick() {
-    const d = parseRows(document);
-    if (d && !d.rows.length && root && root.isConnected && (state.pMin > 0 || state.pMax < 100)) {
-      // Nobody in range: clear the panel but keep the slider so it can be dragged back
-      lastSig = '';
-      if (tabBox) tabBox.innerHTML = '<div class="psp-note">Nobody in this range. Drag the slider.</div>';
-      return;
-    }
-    if (!d || !d.rows.length) return;
-    data = d;
-    updatePctCtx(d);
-    if (location.search !== stages.search) resetStages();
-    const first = d.rows[0];
-    const last = d.rows[d.rows.length - 1];
-    const sig = [location.search, d.rows.length, first.name, last.name, first.pct, last.pct].join('|');
-    if (!root || !root.isConnected || d.t !== lastTable || sig !== lastSig) {
-      lastTable = d.t;
-      lastSig = sig;
-      buildPanel(d);
-      applyDecor(d);
-      renderChips();
-      renderSlider();
-      renderTab();
-    } else {
-      applyDecor(d); // only re-apply styles (they can be lost after a DataTables redraw)
-    }
-  }
-  function refresh() { lastSig = ''; tick(); } // checkbox / input changed: force a full refresh
-
-  let timer = null;
-  const schedule = () => { clearTimeout(timer); timer = setTimeout(tick, 250); };
-
-  function start() {
-    const t0 = Date.now();
-    const poll = () => {
-      const d = parseRows(document);
-      if (d && d.rows.length) {
-        tick();
-        new MutationObserver(schedule).observe(document.body, { childList: true, subtree: true });
-        return;
-      }
-      if (Date.now() - t0 < 30000) setTimeout(poll, 400);
-    };
-    poll();
-  }
-  start();
 })();

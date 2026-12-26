@@ -24,9 +24,9 @@ You can also install `practiscore-plus.user.js` from this repository by opening 
 - **Division and Class chips** to filter quickly.
 - **% range slider** to show only shooters inside a % band.
 - **Rank + hits** chart with each shooter's hit distribution.
-- **Stage heat map** across all Stages.
+- **Stage heat map** across all Stages, in the order your squad shot them. Opens instantly.
 - **Personal trend** of your Stage % through the match.
-- **What if**: change points and time on any Stage and see your new match rank, match %, match points and Stage rank right away.
+- **What if**: change points and time on any Stage and see your new Overall, Division and Class rank right away.
 - **One Reset** button for every view setting.
 
 ### Squadding page and your registration page

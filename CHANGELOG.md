@@ -2,6 +2,47 @@
 
 Versions follow the Greasy Fork release history. Small changes bump `+0.01`, new features bump `+0.1`.
 
+## 0.4.0 – Rebuilt from the ground up (2026-12-26)
+
+Same features and layout, new engine.
+
+**Faster**
+
+- Stage heat map, Personal trend and What if open instantly. Stage scores are now read from the data already in the page; 0.3.6 opened every Stage in a hidden page (about 5–10 s each).
+- The panel stays in place when you switch Division, Class or Stage. It no longer disappears and gets rebuilt.
+- The script listens to the results table only, not to the whole page.
+
+**Correct**
+
+- What if starts from the official match result and adds your change, so without edits every rank matches the site. Match-level penalties are kept.
+- What if scores against your whole Division even when a Class is selected, and shows your Overall, Division and Class rank at the same time.
+- What if can fill in a Stage you did not shoot.
+- Start Stage is detected from the score time stamps, so the Stage columns follow the real order of the squad. You can still pick it by hand.
+- Fixed: filters match exactly. Class `M` no longer lists `GM`, and `Senior` no longer lists `Super Senior` (site behavior).
+- Fixed: after picking a Class and then a Division, other Classes stayed empty (site behavior).
+- Fixed: on Time Plus, `%` changed when the slider or the search box hid the winner.
+- Fixed: Personal trend mixed up the Divisions of a Steel Challenge shooter with several entries.
+- Fixed: shooters with a DQ or a missing Stage no longer lower the averages.
+- Fixed: `Reset` cleared only one of several active filters. It now also clears the search box and the What if edits.
+- Fixed: both % handles could get stuck at one end.
+- Fixed: your highlighted row lost its data bar.
+- Fixed: on the squadding page, a lone IDPA class such as `MM` was read as a Division.
+
+**Easier to read**
+
+- The panel now fits phones.
+- The heat map keeps names, header and averages in view while you scroll, and uses one color (white to blue) that also works with color blindness.
+- A short line next to the tabs says what 100% means, e.g. `100% = Carry Optics Stage winner`.
+- `I am` finds names in any word order, and your row stays visible below the Top 40.
+- Chips, tabs, the % slider and the heat map work with the keyboard and screen readers.
+
+**Notes**
+
+- The heat map has no `Reload` button any more: the data is already in the page.
+- If a page does not carry the match data, the table tools still work and the Stage tabs say so.
+- Settings from 0.3.x are kept.
+- No new permissions and no new sites. Still no third-party requests.
+
 ## 0.3.6 – Non-USPSA matches: Time Plus, Steel Challenge, Hit Factor (2026-11-12)
 
 - Fixed: Time Plus style matches (3-gun, 2-gun, night shoots, falling steel). Stage views have no `Final`, only `Time`; `What if` said there was no data and the heat map / trend showed 0%. The first `Time` column (time incl. penalties) is now the Stage result.
