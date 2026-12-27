@@ -26,6 +26,8 @@ You can also install `practiscore-plus.user.js` from this repository by opening 
 - **Rank + hits** chart with each shooter's hit distribution.
 - **Stage heat map** across all Stages, in the order your squad shot them. Opens instantly.
 - **Personal trend** of your Stage % through the match, your place after every Stage, and what misses, penalties and C / D hits cost you.
+- **Time or points?** The five shooters right above you, and whether they are ahead on time or on hits.
+- **Result card**: one match as a picture to download or copy.
 - **What if**: change points and time on any Stage and see your new Overall, Division and Class rank right away.
 - **One Reset** button for every view setting.
 
@@ -54,6 +56,18 @@ Everything runs locally in your browser. Settings are kept in `localStorage` and
 ## Changelog
 
 See [CHANGELOG.md](CHANGELOG.md).
+
+## Development
+
+`practiscore-plus.user.js` is built from `src/`.
+
+```
+npm install
+npm run build
+npm test
+```
+
+`docs/SITE.md` explains the data on practiscore.com. All shooters in the tests are invented.
 
 ## License
 

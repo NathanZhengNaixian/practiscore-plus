@@ -2,6 +2,14 @@
 
 Versions follow the Greasy Fork release history. Small changes bump `+0.01`, new features bump `+0.1`.
 
+## 0.4.4 – Time or points, result card (2026-12-26)
+
+**Results pages, `Personal trend`**
+
+- Added: `Time or points?` below the chart. The five shooters right above, how far each is ahead, and how much of that is time and how much is hits, e.g. `The 5 above lead by 35.5 match pts on average: time +31.7, hits +3.8. 4 of 5 were faster, 2 of 5 had better hits.` Red means they are better there, green means they are worse. Time Plus and IDPA split the seconds into time and penalties. The two parts add up to the official gap.
+- It follows your Division and Class filter. Not shown for Steel Challenge (time only), and shooters without a result on every Stage are left out.
+- Added: `Result card`. One match as a picture: Division %, place in the Division, in the Class and overall, every Stage and the hits. `Download picture` saves a PNG, `Copy picture` puts it on the clipboard. The picture is made in your browser and is not uploaded.
+
 ## 0.4.3 – One button for the whole calendar (2026-12-26)
 
 - Changed: one button, `Add all to calendar`, replaces the 📅 on every row and the old file button. It downloads one file with all your entries; open it once and they are all added. For Google Calendar, a link opens its import page.

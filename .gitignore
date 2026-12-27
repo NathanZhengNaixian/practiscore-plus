@@ -1,0 +1,4 @@
+node_modules/
+bench.json
+CLAUDE.local.md
+*.png

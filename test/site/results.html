@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>%%TITLE%% | PractiScore</title>
+<link rel="stylesheet" href="/lib/jquery.dataTables.min.css">
+<link rel="stylesheet" href="/lib/fixedColumns.dataTables.min.css">
+<link rel="stylesheet" href="/lib/site.css">
+</head><body>
+<nav class="navbar">Local test page</nav>
+<div class="container-fluid">
+<div class="panel panel-default">
+  <div class="panel-heading"><h4>%%TITLE%% <small>%%LABEL%% 2026-10-04</small></h4><small>Cedar Hollow Test Club</small></div>
+  <div class="panel-body">
+    <form class="form-inline" onsubmit="return false">
+      <select id="resultLevel" class="form-control"></select>
+      <select id="divisionLevel" class="form-control"></select>
+      <select id="classLevel" class="form-control"></select>
+      <select id="categoryLevel" class="form-control"></select>
+    </form>
+    <div id="mainResultsDiv"></div>
+  </div>
+</div>
+</div>
+<script src="/lib/jquery.min.js"></script>
+<script src="/lib/jquery.dataTables.min.js"></script>
+<script src="/lib/dataTables.fixedColumns.min.js"></script>
+<script>
+%%DATA%%
+</script>
+<script>
+/* Emulates how the site draws its table (CONTRACT.md section 2). */
+(function () {
+  'use strict';
+  matchDef.match_cls.sort(); // in place, like the site
+  var PF_SPORT = matchDef.match_type === 'uspsa_p', IDPA = matchDef.match_type === 'idpa', SC = matchDef.match_type === 'sc';
+  var stages = matchDef.match_stages.filter(function (s) { return !s.stage_deleted; });
+  var byId = {};
+  matchDef.match_shooters.forEach(function (s) { byId[s.sh_uid] = s; });
+  var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
+  var ctgs = function (s) { var c = s.sh_ctgs; if (typeof c === 'string') { try { c = JSON.parse(c || '[]'); } catch (e) { c = []; } } return c || []; };
+  var nz = function (v) { return v === undefined || v === null || +v === 0 ? '' : v; }; // zero counts print as blank
+  var stageMax = function (s) { return 5 * (s.stage_targets.reduce(function (a, t) { return a + (t.target_deleted ? 0 : t.target_reqshots); }, 0) + (s.stage_poppers || 0)); };
+  var matchMax = stages.reduce(function (a, s) { return a + stageMax(s); }, 0);
+  var penNames = (matchDef.match_penalties || []).map(function (p) { return p.pen_name; });
+  var HITS = ['A', 'C', 'D', 'M', 'NPM', 'NS', 'P', 'Apen'], HIT_HEADS = ['A', 'C', 'D', 'M', 'NPM', 'NS', 'Proc', 'Apen'];
+
+  // ----- selects -----
+  function fill(id, first, items) {
+    $(id).html('<option value="0" index="0" key="">' + first + '</option>' + items.map(function (x, i) {
+      return '<option value="' + (i + 1) + '" index="' + (i + 1) + '" key="' + esc(x.key) + '">' + esc(x.text) + '</option>';
+    }).join(''));
+  }
+  var plain = function (a) { return a.map(function (x) { return { key: x, text: x }; }); };
+  fill('#resultLevel', 'Match', stages.map(function (s) { return { key: s.stage_uuid, text: 'Stage ' + s.stage_number + ': ' + s.stage_name + (s.stage_classifier ? ' (' + s.stage_classifiercode + ')' : '') }; }));
+  fill('#divisionLevel', 'Combined', plain(matchDef.match_cats));
+  fill('#classLevel', 'Classes', plain(matchDef.match_cls));
+  fill('#categoryLevel', 'Categories', plain(JSON.parse(matchDef.match_ctgs || '[]')));
+  var PARAMS = { q_result: '#resultLevel', q_division: '#divisionLevel', q_class: '#classLevel', q_category: '#categoryLevel' };
+  var q = new URLSearchParams(location.search);
+  Object.keys(PARAMS).forEach(function (k) {
+    var v = parseInt(q.get(k), 10), el = $(PARAMS[k])[0];
+    if (v > 0 && v < el.options.length) el.selectedIndex = v;
+  });
+  function pushUrl() {
+    var u = new URLSearchParams(location.search);
+    Object.keys(PARAMS).forEach(function (k) { var i = $(PARAMS[k])[0].selectedIndex; if (i > 0) u.set(k, i); else u.delete(k); });
+    var s = u.toString();
+    history.pushState(null, '', location.pathname + (s ? '?' + s : ''));
+  }
+  var key = function (id) { return $(id + ' option:selected').attr('key') || ''; };
+
+  // ----- columns -----
+  function columns(level) {
+    var info = ['Div', 'Class', 'Cats'], h;
+    if (PF_SPORT) {
+      h = (level ? ['%', 'Stg Pts', 'Pts', 'HF', 'Time'] : ['%', 'Pts', 'Time', '% psbl']).concat(info, ['PF', 'Mem #'], HIT_HEADS);
+    } else if (IDPA) {
+      h = ['Final', 'PD', 'Bon', 'Pen', 'Raw'].concat(info, ['Mem #']);
+    } else if (SC) {
+      h = ['USPSA#', 'Class', 'Div', 'Time', '%'].concat(level
+        ? ['S1', 'S2', 'S3', 'S4', 'S5'].map(function (s) { return s + ' raw'; })
+        : stages.map(function (s, i) { return (i + 1) + ': ' + s.stage_name; }));
+    } else {
+      h = [level ? 'Time' : 'Final', 'Pen'].concat(info, ['Mem #'], penNames, ['Time']);
+    }
+    return ['Name'].concat(h);
+  }
+  var stageIdx = null; // Steel Challenge Match view prints every Stage time
+  function cellsFor(row, s, level, div) {
+    var d = row.details || {}, pct = div ? row.percent : row.percentCombined, res = div ? row.result : row.resultCombined;
+    var info = [s.sh_dvp, s.sh_grd, ctgs(s).join(', ')];
+    if (PF_SPORT) {
+      var hits = HITS.map(function (k) { return nz(d[k]); });
+      if (!level) return [pct, res, d.TotalTime || '', (+res / matchMax * 100).toFixed(2)].concat(info, [s.sh_pf, s.sh_id], hits);
+      var maj = s.sh_pf === 'MAJOR';
+      var raw = Math.max(0, (+d.A || 0) * 5 + (+d.C || 0) * (maj ? 4 : 3) + (+d.D || 0) * (maj ? 2 : 1) - 10 * ((+d.M || 0) + (+d.NS || 0) + (+d.P || 0)) - (+d.Apen || 0));
+      return [pct, res, raw, d.HF || '', d.Time || ''].concat(info, [s.sh_pf, s.sh_id], hits);
+    }
+    if (IDPA) return [res, nz(d.PD), nz(d.Bon), nz(d.Pen), d.Time || ''].concat(info, [s.sh_id]);
+    if (SC) {
+      if (level) return [s.sh_id, s.sh_grd, s.sh_dvp, res, pct].concat(['S1', 'S2', 'S3', 'S4', 'S5'].map(function (k) { return d[k] || ''; }));
+      return [s.sh_id, s.sh_grd, s.sh_dvp, res, pct].concat(stages.map(function (_, i) { var x = stageIdx[i][s.sh_uid]; return x ? x.result : ''; }));
+    }
+    var pen = d.Pen || nz(penNames.reduce(function (a, p) { return a + (+d[p] || 0); }, 0));
+    return [res, pen && (+pen).toFixed(2)].concat(info, [s.sh_id], penNames.map(function (p) { return d[p] || ''; }), [d.Time || '']);
+  }
+
+  // ----- drawing -----
+  function updateTable() {
+    var t0 = performance.now();
+    var level = $('#resultLevel')[0].selectedIndex, div = key('#divisionLevel'), cls = key('#classLevel'), cat = key('#categoryLevel');
+    if (SC && !stageIdx) stageIdx = stages.map(function (_, i) { var m = {}; results[i + 1].forEach(function (r) { m[r.shooterId] = r; }); return m; });
+    var keep = function (s) { return s && !s.sh_del && (!div || s.sh_dvp === div) && (!cls || s.sh_grd === cls) && (!cat || ctgs(s).indexOf(cat) >= 0); };
+    var rk = function (r) { return div ? r.rank : r.rankCombined; };
+    var rows = results[level].filter(function (r) { var s = byId[r.shooterId]; return keep(s) && !s.sh_dq; }).sort(function (a, b) { return rk(a) - rk(b); });
+    var heads = columns(level);
+    var tr = function (label, s, cells) {
+      var badge = ctgs(s).indexOf('Law Enforcement') >= 0 ? ' <span class="badge">LE</span>' : '';
+      return '<tr><td><a class="shooterLink" shooterId="' + s.sh_uid + '">' + label + '-' + esc(s.sh_fn + ' ' + s.sh_ln) + '</a>' + badge + '</td>' +
+        cells.map(function (c) { return '<td>' + esc(c) + '</td>'; }).join('') + '</tr>';
+    };
+    var html = rows.map(function (r) { return tr(rk(r), byId[r.shooterId], cellsFor(r, byId[r.shooterId], level, div)); }).join('');
+    // disqualified shooters go to the end with 0 / 0%
+    matchDef.match_shooters.filter(function (s) { return s.sh_dq && keep(s); }).forEach(function (s) {
+      html += tr('DQ', s, cellsFor({ percent: '0', percentCombined: '0', result: '0', resultCombined: '0', details: {} }, s, level, div));
+    });
+    document.getElementById('mainResultsDiv').innerHTML = '<table id="mainResultsTable" class="table table-striped table-bordered display nowrap" width="100%"><thead><tr>' +
+      heads.map(function (h) { return '<th>' + esc(h) + '</th>'; }).join('') + '</tr></thead><tbody>' + html + '</tbody></table>';
+    $('#mainResultsTable').DataTable({ paging: false, ordering: false, info: false, fixedColumns: true, scrollX: true, scrollCollapse: true, destroy: true, scroller: true,
+      initComplete: function () { filter(); } });
+    mark(t0);
+  }
+  // Class / Category: DataTables column search only. This is a substring search, so "M" also keeps "GM".
+  // Known site bug, kept on purpose: updateTable() above already dropped the other Classes, so clearing Class here cannot bring them back.
+  function filter() {
+    var api = $('#mainResultsTable').DataTable(), heads = columns($('#resultLevel')[0].selectedIndex);
+    var ci = heads.indexOf('Class'), ki = heads.indexOf('Cats');
+    if (ci > 0) api.column(ci).search(key('#classLevel'));
+    if (ki > 0) api.column(ki).search(key('#categoryLevel'));
+    api.draw();
+  }
+  function mark(t0) { // test aid only, not on the real site
+    window.__site = window.__site || { draws: 0 };
+    window.__site.draws++; window.__site.lastMs = performance.now() - t0; window.__site.at = performance.now();
+    if (!window.__site.readyAt) window.__site.readyAt = window.__site.at;
+  }
+  $('#resultLevel, #divisionLevel').on('change', function () { pushUrl(); updateTable(); });
+  $('#classLevel, #categoryLevel').on('change', function () { var t0 = performance.now(); pushUrl(); filter(); mark(t0); });
+  $(updateTable);
+})();
+</script>
+</body></html>
