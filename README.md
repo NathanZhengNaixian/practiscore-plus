@@ -21,7 +21,8 @@ You can also install `practiscore-plus.user.js` from this repository by opening 
 - **Hide empty columns** that the match does not use.
 - **Highlight yourself** by name or member number (`I am`).
 - **Match type detection**: USPSA, IDPA, IPSC, Steel Challenge (SCSA) and Time Plus (3-gun, night shoots, falling steel).
-- **Division and Class chips** to filter quickly.
+- **Division drawer and Class chips** to filter quickly.
+- **Leave out**: pick Divisions you do not want to see in matches scored by hit factor (USPSA and others). They do not count, so places and % of the whole field are worked out without them. One click brings the official numbers back.
 - **% range slider** to show only shooters inside a % band.
 - **Rank + hits** chart with each shooter's hit distribution.
 - **Stage heat map** across all Stages, in the order your squad shot them. Opens instantly.

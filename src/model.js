@@ -67,6 +67,47 @@ function buildModel(matchDef, scores, results) {
   } catch (e) { return null; } // an unknown data shape must never break the page
 }
 
+// ---------- Divisions the user does not want to see ----------
+// The page's results as if nobody had shot those Divisions. Only the numbers of the whole field change: on every
+// Stage the best shooter left gets the full Stage points and everybody else moves up in proportion; what the match
+// result has besides the Stages (penalties) stays. Numbers inside a Division are untouched.
+// Only for hit factor matches; null when there is nothing to change.
+function withoutDivisions(matchDef, results, gone) {
+  if (!gone.size || !matchDef || matchDef.match_type !== 'uspsa_p') return null;
+  const people = new Map(matchDef.match_shooters.filter(Boolean).map((s) => [String(s.sh_uid), s]));
+  const kept = (r) => { const s = r && people.get(String(r.shooterId)); return !!s && !gone.has(String(s.sh_dvp || '')); };
+  const counts = (r) => !people.get(String(r.shooterId)).sh_dq;
+  const top = (list) => list.filter(counts).reduce((m, r) => Math.max(m, toNum(r.resultCombined)), 0);
+  const more = new Map(); // shooter id -> points won on all Stages
+  const level = (list, value) => { // new result, % and place of everybody left
+    const now = list.map((r) => ({ r, old: toNum(r.rankCombined), v: value(r) }));
+    const field = now.filter((x) => counts(x.r));
+    const best = field.reduce((m, x) => Math.max(m, x.v), 0);
+    const ahead = (a, b) => a.v > b.v + 1e-6 || (Math.abs(a.v - b.v) <= 1e-6 && a.old < b.old); // a tie stays a tie
+    return now.map((x) => ({
+      ...x.r,
+      resultCombined: x.v.toFixed(4),
+      percentCombined: (best > 0 ? (x.v / best) * 100 : 0).toFixed(2),
+      rankCombined: counts(x.r) && x.old ? 1 + field.filter((y) => y.old && ahead(y, x)).length : x.r.rankCombined,
+    })).sort((a, b) => toNum(a.rankCombined) - toNum(b.rankCombined));
+  };
+  const stages = results.slice(1).map((all) => {
+    if (!Array.isArray(all)) return all; // a Stage without results
+    const list = all.filter(kept);
+    const [was, now] = [top(all.filter((r) => r && people.has(String(r.shooterId)))), top(list)];
+    const scale = now > 0 ? was / now : 1;
+    return level(list, (r) => {
+      const old = toNum(r.resultCombined);
+      const id = String(r.shooterId);
+      more.set(id, (more.get(id) || 0) + old * (scale - 1));
+      return old * scale;
+    });
+  });
+  // An official total of 0 stays 0: how far below 0 the penalties went is not known
+  const total = (r) => { const old = toNum(r.resultCombined); return old > 0 ? Math.max(0, old + (more.get(String(r.shooterId)) || 0)) : 0; };
+  return [level(results[0].filter(kept), total), ...stages];
+}
+
 // Unknown sports: does the winner have the smaller result?
 function inferLower(rows) {
   const ranked = (rows || []).filter((r) => r && toNum(r.rankCombined) > 0 && toNum(r.resultCombined) > 0)
@@ -283,6 +324,7 @@ function shotOrder(model, order, startLevel) {
 
 // ---------- What if ----------
 function whatIfMode(model) {
+  if (model.official) return whatIfMode(model.official); // Divisions left out: the match is still scored the same way
   // Results can be posted during the match: skip Stages nobody has shot yet
   const scored = model.stages.filter((st) => !st.chrono && [...model.rows[st.level].values()].some((r) => r.shot));
   const every = (test) => scored.length > 0 && scored.every((st) => [...model.rows[st.level].values()].some(test));
@@ -335,7 +377,8 @@ function whatIf(model, id, edits, scope) {
     const oldBest = top(rows.map(val));
     const newBest = top(others.map(val).concat(now));
     if (mode === 'hf') {
-      const max = Math.max(0, ...rows.map((r) => resOf(r, div))); // the Stage winner earns the Stage's full points
+      const full = model.official ? [...model.official.rows[st.level].values()].filter((r) => !model.official.shooters.get(r.id).dq) : [];
+      const max = Math.max(0, ...rows.map((r) => resOf(r, div)), ...full.map((r) => r.resAll)); // the Stage winner earns the Stage's full points
       byId.get(id).delta += (newBest > 0 ? (now / newBest) * max : 0) - (mine ? resOf(mine, div) : 0);
       if (oldBest > 0 && newBest > 0 && newBest !== oldBest) {
         others.forEach((r) => { byId.get(r.id).delta += resOf(r, div) * (oldBest / newBest - 1); });

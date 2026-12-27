@@ -84,6 +84,16 @@ table.wi-t{border-collapse:collapse;font-size:12px;margin-top:6px;font-variant-n
 .wi-t tr.me td{background:var(--hit);font-weight:600}
 .wi-t tr.passed td{color:var(--muted)}
 
+#out .chip:disabled{opacity:.5;cursor:not-allowed}
+/* the filters start a row of their own, also on very wide screens */
+.br{flex:0 0 100%;height:0;margin-top:-8px}
+#gone{flex:0 0 auto;max-width:100%}
+.dd::after{content:"\\25BE";margin-left:5px}
+.dd[aria-expanded=true]::after{content:"\\25B4"}
+.dd[aria-expanded=true]:not(.on){border-color:var(--brand);color:var(--brand)}
+#gone .chip,.drawer .chip{white-space:normal;max-width:100%;overflow-wrap:anywhere;text-align:left}
+.drawer{min-width:0;flex:1 1 100%;background:var(--tint);border-radius:6px;padding:6px 8px}
+
 /* touch: bigger targets; 16px in fields stops iOS zooming in on focus */
 @media (pointer:coarse){
   .chips{gap:6px}
@@ -104,6 +114,8 @@ table.wi-t{border-collapse:collapse;font-size:12px;margin-top:6px;font-variant-n
   .range .val{min-width:74px}
   #picks{order:1;flex-direction:column;flex-wrap:nowrap;align-items:stretch;gap:6px}
   .end{order:2}
+  .br{display:none}
+  #gone,.drawer{order:1}
   .row .n small{display:none}
   .wi-grid input{width:76px}
   .row .slim{display:inline}

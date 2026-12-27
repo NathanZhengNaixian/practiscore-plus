@@ -1,12 +1,12 @@
 {
   "name": "practiscore-plus",
-  "version": "0.4.5",
+  "version": "0.4.6",
   "private": true,
   "description": "Userscript that makes practiscore.com easier to read",
   "license": "GPL-3.0-or-later",
   "scripts": {
     "build": "node build.js",
-    "test": "node build.js && node --test test/model.test.js test/results.test.js test/squad.test.js test/dashboard.test.js",
+    "test": "node build.js && node --test test/model.test.js test/results.test.js test/squad.test.js test/dashboard.test.js test/divisions.test.js",
     "serve": "node test/server.js 8099",
     "bench": "node test/bench.js practiscore-plus.user.js bench.json"
   },

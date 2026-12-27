@@ -51,6 +51,7 @@ buildModel(matchDef, scores, results) -> model | null
    shooters: Map(id -> {id,name,mem,div,cls,cats:[…],pf,squad,dq}),
    rows: [ level -> Map(id -> row) ] }
  row = { id, pctDiv, pctAll, resDiv, resAll, rankDiv, rankAll (null if DQ/absent), hf, time, pts /*raw points, hf sports*/, hits:{A,B,C,D,M,NS,NPM,Proc}, shot:boolean }
+withoutDivisions(matchDef, results, Set of Divisions) -> results | null   // the *Combined numbers as if nobody had shot them; hit factor matches only
 pctOf(row, div)  resOf(row, div)  rankOf(row, div)           // div '' = whole field
 inScope(shooter, {div, cls, cat}) -> boolean                 // exact match, '' = any
 squadOrder(model, scores, squad) -> number[] | null           // majority real order of Stage levels for that squad (≥3 shooters with a full set or all of a smaller squad, and > 50% agree on the FIRST stage); else null
@@ -71,7 +72,7 @@ What-if rules
 * rank/n/list count only the people in scope (div+cls+cat, no DQ); pct is relative to the best of the whole scoring group.
 
 ## 4. Behaviour that must survive (from 0.3.6)
-Data bars, hide empty columns, "I am" (name fragment(s) or member #), type badge, Division/Class chips (click the active one to clear; Division in site order, Class strongest first by the match's own order, X last), % range slider (one track, two handles, keyboard), Reset (keeps I am, checkboxes, Hide charts), Hide/Show charts, tabs Rank + hits (Top 40 / Show all) / Stage heat map / Personal trend (★ Me when outside the filter) / What if, Start Stage. All UI text English. localStorage keys psplus_me,bars,hideEmpty,tab,hideCharts,sqFriends,sqOpenOnly,sqMode,sqHide,sqWatch:<slug>,squadStart. No third-party requests, no page scripts changed, never clicks squad radios.
+Data bars, hide empty columns, "I am" (name fragment(s) or member #), type badge, Division/Class chips (click the active one to clear; Division in site order, Class strongest first by the match's own order, X last), % range slider (one track, two handles, keyboard), Reset (keeps I am, checkboxes, Hide charts), Hide/Show charts, tabs Rank + hits (Top 40 / Show all) / Stage heat map / Personal trend (★ Me when outside the filter) / What if, Start Stage. All UI text English. localStorage keys psplus_hideDivs (array of Division names, chosen with Leave out, or written by the Android app, which then also sets window.psPlusDivs),me,bars,hideEmpty,tab,hideCharts,sqFriends,sqOpenOnly,sqMode,sqHide,sqWatch:<slug>,squadStart. No third-party requests, no page scripts changed, never clicks squad radios.
 
 ## 5. More facts found later (live, read-only)
 * Every page sends `<meta name="viewport" content="width=device-width, initial-scale=1">`, so phones use the narrow layout.

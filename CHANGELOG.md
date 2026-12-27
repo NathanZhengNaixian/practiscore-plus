@@ -2,6 +2,15 @@
 
 Versions follow the Greasy Fork release history. Every version goes up by one small step (0.4.4 → 0.4.5), also for new features.
 
+## 0.4.6 – Leave out Divisions (2026-12-27)
+
+**Results pages**
+
+- New: `Leave out` lets you pick Divisions you never want to see in matches scored by hit factor (USPSA and others). The choice is kept for all of them. Without a choice nothing changes. They disappear from the table and the charts and do not count: places and % of the whole field are worked out again without them. A button `Without Open, PCC` switches back to the official numbers.
+- The Division buttons moved into a drawer: `Division: All` shows what is picked and opens the list. Only one of the two drawers is open at a time, and a Division cannot be the only one shown and left out at once.
+- Numbers inside a Division, saved results and the `Result card` stay official. A Division you shot yourself in that match is never left out.
+- Fixed: in some matches the Class buttons ran from the weakest to the strongest Class.
+
 ## 0.4.5 – Time or points: Stages without a time (2026-12-27)
 
 **Results pages, `Personal trend`**

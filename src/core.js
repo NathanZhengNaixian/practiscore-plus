@@ -62,6 +62,8 @@ const DIV_ABBR = {
   open: 'OPEN', pcc: 'PCC', 'pistol caliber carbine': 'PCC', 'single stack': 'SS', revolver: 'REV', 'production optics': 'PO',
   standard: 'STD', classic: 'CLS', modified: 'MOD', 'standard manual': 'SM', 'open semi-auto': 'OSA',
 };
+// Is it the same Division? Known names in any spelling (CO = Carry Optics); others only by the full name, never by initials
+const divKey = (name) => { const d = String(name || '').trim(); return DIV_ABBR[d.toLowerCase()] || d.toUpperCase(); };
 function divAbbr(name) {
   const d = String(name || '').trim();
   return DIV_ABBR[d.toLowerCase()] || (d.length <= 5 ? d.toUpperCase() : d.split(/\s+/).map((w) => w[0]).join('').toUpperCase());

@@ -46,6 +46,7 @@ Modules are plain declarations joined into one scope: no imports, no exports, no
 - Save only the account holder's own results. No profiles of other shooters across matches.
 - Everything from the page goes through `esc()` before it becomes HTML. Fixtures use invented names only: this repo is public.
 - The numbers must match the site: 100% = winner of the Division (or of the whole field); a Class or Category filter hides rows but never changes %. What if starts from the official result.
+  One exception, wanted by the owner: Divisions in `hideDivs` do not count (`withoutDivisions()`); the panel says so and one click brings the official numbers back. Saved results and the result card always stay official.
 - An unknown match type must fail quietly: show nothing rather than a wrong number.
 
 ## Design taste

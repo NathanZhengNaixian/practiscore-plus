@@ -4,7 +4,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const NAMES = ['buildModel', 'pctOf', 'resOf', 'rankOf', 'inScope', 'squadOrder', 'shotOrder', 'stagePct',
+const NAMES = ['buildModel', 'withoutDivisions', 'pctOf', 'resOf', 'rankOf', 'inScope', 'squadOrder', 'shotOrder', 'stagePct',
   'averages', 'whatIfMode', 'whatIf', 'mistakeCost', 'rankStory', 'timeOrPoints', 'cardData', 'cardFile'];
 
 function storageStub() {

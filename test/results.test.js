@@ -79,7 +79,7 @@ test('Class M shows M only (the site also shows GM)', async () => {
 
 test('site bug repaired: Class C → Division → clear Class brings everybody back', async () => {
   const t = await open('uspsa-80-6');
-  await t.click('#cls .chip:text-is("C")'); await t.click('#div .chip:nth-of-type(2)'); await t.idle(100);
+  await t.click('#cls .chip:text-is("C")'); await t.click('#only'); await t.click('#div .chip:nth-of-type(2)'); await t.idle(100);
   assert.deepEqual(await tableIds(t), await scopeIds(t));
   await t.click('#cls .chip.on'); await t.idle(200);
   assert.deepEqual(await tableIds(t), await scopeIds(t));
@@ -89,7 +89,7 @@ test('site bug repaired: Class C → Division → clear Class brings everybody b
 
 test('switching straight from Class to Class after a Division, and from a q_class URL', async () => {
   const t = await open('uspsa-80-6');
-  await t.click('#cls .chip:text-is("C")'); await t.click('#div .chip:nth-of-type(2)');
+  await t.click('#cls .chip:text-is("C")'); await t.click('#only'); await t.click('#div .chip:nth-of-type(2)');
   for (const c of ['M', 'GM', 'B', 'A', 'C']) { await t.click(`#cls .chip:text-is("${c}")`); await t.idle(80); assert.deepEqual(await tableIds(t), await scopeIds(t), c); }
   await t.close();
   const u = await open('uspsa-80-6?q_class=3');
@@ -153,21 +153,22 @@ test('% slider filters table and panel; keyboard; nobody in range; Reset', async
   const b = await (await t.locator('.trk')).boundingBox();
   await t.page.mouse.move(b.x + b.width * 0.7, b.y + 12); await t.page.mouse.down(); await t.page.mouse.move(b.x + 1, b.y + 12, { steps: 4 }); await t.page.mouse.up(); await t.idle(100);
   if (!(await t.table()).length) assert.match(await t.text('#body'), /Nobody in this % range/);
-  await t.click('#div .chip:nth-of-type(3)'); await t.idle(100);
+  await t.click('#only'); await t.click('#div .chip:nth-of-type(3)'); await t.idle(100);
   await t.click('#reset'); await t.idle(200);
   assert.equal((await t.table()).length, 80);
   assert.equal(await t.text('.val'), 'All');
   assert.equal(await t.shadow((r) => r.querySelector('#me').value), 'keepme');
-  assert.deepEqual(await t.texts('#picks .chip.on'), ['All Div', 'All Class']);
+  assert.deepEqual(await t.texts('#picks .chip.on'), ['All Class']);
+  assert.match(await t.text('#only'), /^Division: All/);
   await t.close();
 });
 
 test('panel survives Division and Stage switches: same node, focus kept', async () => {
   const t = await open('uspsa-80-6');
   await t.page.evaluate(() => { window.__host = document.querySelector('#psplus'); });
-  await t.click('#div .chip:nth-of-type(3)'); await t.idle(100);
+  await t.click('#only'); await t.click('#div .chip:nth-of-type(3)'); await t.idle(100);
   assert.equal(await t.page.evaluate(() => window.__host === document.querySelector('#psplus') && document.querySelectorAll('#psplus').length === 1), true);
-  assert.equal(await t.shadow((r) => r.activeElement && r.activeElement.closest('#div') !== null), true);
+  assert.equal(await t.shadow((r) => !!r.activeElement && r.activeElement.id === 'only'), true);
   await t.choose('#resultLevel', 2); await t.idle(100);
   assert.match(await t.text('#scope'), /Stage winner/);
   await t.close();
