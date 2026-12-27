@@ -760,11 +760,41 @@ describe('Time or points?', () => {
     const fx = uspsa(); find(fx, 0, 'bob').result = '115.0000';
     assert.deepEqual(timeOrPoints(build(fx), 'cid', scope({ div: 'CO' })).list.map((x) => x.id), ['ann']);
   });
+  // Fixed Time: nobody has a time on the Stage. With and without a hit factor: the live shape was never seen
+  const fixedTime = (level, hf) => {
+    const fx = makeMatch({ sport: 'uspsa', shooters: 81, stages: 6 });
+    fx.results[level].forEach((r) => { r.details = { ...r.details, Time: '0.00', HF: hf ? r.details.HF : '0.0000' }; });
+    return buildModel(fx.matchDef, fx.scores, fx.results);
+  };
+  for (const hf of [true, false]) test(`a Stage without times, ${hf ? 'with' : 'without'} hit factors: its gap is all hits`, () => {
+    const plain = makeMatch({ sport: 'uspsa', shooters: 81, stages: 6 }); const full = buildModel(plain.matchDef, plain.scores, plain.results);
+    const m = fixedTime(3, hf); let seen = 0; let before = 0;
+    m.shooters.forEach((s) => {
+      const sc = scope({ div: s.div }); const was = timeOrPoints(full, s.id, sc); const g = timeOrPoints(m, s.id, sc);
+      if (was && was.list) before += 1;
+      if (!g || !g.list) return;
+      seen += 1; assert.deepEqual(g.untimed.map((st) => st.level), [3]);
+      g.list.forEach((x) => { near(x.time + x.hits, x.gap, 0.15, x.id); near(x.gap, res(m.rows[0].get(x.id), s.div) - res(m.rows[0].get(s.id), s.div), 1e-9); });
+    });
+    assert.ok(before > 50 && seen === before, `${seen} of ${before}`);
+  });
+  test('a Stage without times, hand-computed', () => {
+    const fx = uspsa(); fx.results[2].forEach((r) => { r.details.Time = '0.00'; r.details.HF = '0.0000'; });
+    const bob = timeOrPoints(build(fx), 'cid', scope({ div: 'CO' })).list[1];
+    near(bob.time, 13.75, 0.001); near(bob.hits, 11.25 + 25, 0.001); near(bob.gap, 50, 1e-9); // S1 split as before, S2 50 - 25 points
+  });
+  test('says why when it cannot be split', () => {
+    const CO = scope({ div: 'CO' }); const why = (fx, id = 'cid') => { const g = timeOrPoints(build(fx), id, CO); return [g.why, g.stages.map((st) => st.n)]; };
+    let fx = uspsa(); drop(fx, 2, 'cid'); assert.deepEqual(why(fx), ['missed', [2]]);
+    fx = uspsa(); find(fx, 1, 'cid').details.Time = '0.00'; assert.deepEqual(why(fx), ['missed', [1]]); // only this shooter has no time
+    fx = uspsa(); fx.results[2].forEach((r) => { r.details.HF = '0.0000'; }); assert.deepEqual(why(fx), ['scoring', [2]]);
+    fx = uspsa(); drop(fx, 1, 'ann'); assert.deepEqual(why(fx, 'bob'), ['above', []]);
+  });
   for (const sport of ['uspsa', 'hf', 'idpa', 'timeplus']) test(`${sport}: every shooter, every scope`, () => {
     const fx = makeMatch({ sport, shooters: 80, stages: 7 }); const m = buildModel(fx.matchDef, fx.scores, fx.results);
     let seen = 0;
     m.shooters.forEach((s) => [ALL, scope({ div: s.div }), scope({ div: s.div, cls: s.cls })].forEach((sc) => {
-      const g = timeOrPoints(m, s.id, sc); if (!g) return;
+      const g = timeOrPoints(m, s.id, sc); if (!g || !g.list) return;
       const mine = m.rows[0].get(s.id); seen += 1; assert.ok(g.list.length <= 5);
       g.list.forEach((x, i) => {
         const r = m.rows[0].get(x.id); near(x.time + x.hits, x.gap, 0.17, x.id); near(x.gap, Math.abs(res(r, sc.div) - res(mine, sc.div)), 1e-9);

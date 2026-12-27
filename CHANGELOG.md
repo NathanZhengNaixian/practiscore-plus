@@ -1,6 +1,13 @@
 # Changelog
 
-Versions follow the Greasy Fork release history. Small changes bump `+0.01`, new features bump `+0.1`.
+Versions follow the Greasy Fork release history. Every version goes up by one small step (0.4.4 → 0.4.5), also for new features.
+
+## 0.4.5 – Time or points: Stages without a time (2026-12-27)
+
+**Results pages, `Personal trend`**
+
+- Fixed: one Stage without times (e.g. Fixed Time) made `Time or points?` disappear for everybody. The gap on such a Stage now counts as hits, and a note says which Stage it is. Time and hits still add up to the official gap.
+- Changed: when the gap cannot be split, a line says why, e.g. `Not shown: no result with a time on S3`, instead of showing nothing.
 
 ## 0.4.4 – Time or points, result card (2026-12-26)
 

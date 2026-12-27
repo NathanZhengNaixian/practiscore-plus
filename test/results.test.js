@@ -290,6 +290,22 @@ test('Time or points: "Ahead by" equals the site, the five right above, hidden f
   const u = await open('scsa-40-5', { tab: 'trend' }); assert.equal(await u.count('#gap'), 0); await u.close();
 });
 
+test('Time or points: a Stage without times keeps the table; a missed Stage gives a reason', async () => {
+  const t = await h.open('/results/all/uspsa-80-6', { storage: { tab: 'trend' } });
+  const missed = await t.page.evaluate(() => {
+    results[3].forEach((r) => { r.details.Time = '0.00'; r.details.HF = '0.0000'; });
+    return matchDef.match_shooters.find((s) => !s.sh_dq && !s.sh_del && !results[2].some((r) => r.shooterId === s.sh_uid)).sh_uid;
+  });
+  await t.page.addScriptTag({ path: script }); await t.panelReady();
+  await (await t.locator('#who')).selectOption({ index: 20 });
+  assert.equal(await t.count('#gap tbody tr'), 5);
+  assert.match(await t.text('#gap .note'), /No times on S4: that gap counts as hits\.$/);
+  await (await t.locator('#who')).selectOption(missed);
+  assert.match(await t.text('#gap'), /^Time or points\? Not shown: no result with a time on S2\.$/);
+  assert.deepEqual(t.errors, []);
+  await t.close();
+});
+
 test('Result card: opens, downloads a PNG, follows the shooter, Reset closes it', async () => {
   for (const spec of ['uspsa-80-6', 'uspsa-300-24', 'idpa-40-5', 'scsa-40-5', 'timeplus-40-5']) {
     const t = await open(spec, { tab: 'trend' });

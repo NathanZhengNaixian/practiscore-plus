@@ -59,7 +59,7 @@ stagePct(model, id, level, div) -> number|null                // null when not s
 averages(model, ids, div) -> (number|null)[] per stage        // DQ and not-shot excluded
 mistakeCost(model, id, scope) -> {mode, count|seconds, points, hits, before, after} | null   // all misses/penalties removed at once, through whatIf
 rankStory(model, id, scope, stages) -> (number|null)[]       // place after every Stage, everybody on the same Stages
-timeOrPoints(model, id, scope, count=5) -> {mode, gap, time, hits, list:[{id, rank, gap, time, hits}]} | null   // the shooters right above; time + hits = official gap; positive = they are better
+timeOrPoints(model, id, scope, count=5) -> {mode, gap, time, hits, untimed:[stage], list:[{id, rank, gap, time, hits}]} | {why:'missed'|'scoring'|'above', stages} | null   // the shooters right above; time + hits = official gap; positive = they are better. untimed = Stages where nobody has a time: their whole gap is hits. why = cannot be split
 whatIfMode(model) -> 'hf' | 'time' | null
 whatIf(model, id, edits, {div, cls, cat}) -> { before:{rank,pct,total}, after:{rank,pct,total}, n, list:[{id,name,rank,was,total,pct}], stage:{level:{before:{pct,rank}, after:{pct,rank}, n}} }
    edits = {level: {pts,time} | {final}}
@@ -76,6 +76,7 @@ Data bars, hide empty columns, "I am" (name fragment(s) or member #), type badge
 ## 5. More facts found later (live, read-only)
 * Every page sends `<meta name="viewport" content="width=device-width, initial-scale=1">`, so phones use the narrow layout.
 * Hits: A+B+C+D+M+NPM equals the required shots for every shot row on Comstock Stages (479 of 479 checked).
+* `stage_scoretype` seen in five USPSA matches: `Comstock`, `Comstock2`, `Virginia`. No Fixed Time Stage was found, so its shape in `scores` and `results` (Time 0? HF?) is unknown.
 * `ts` in `scores` packs the hits per target: 2 = 2A, 257 = A+C, 512 = 2C, 4097 = A+D, 4352 = C+D (inferred; the miss and no-shoot bits are not decoded).
 * Withdrawn shooters have `sh_del` and are missing from `results`; the site's own code does not filter `sh_del`.
 * Opening one shooter hides `#mainResultsDiv` (inline style); our panel follows that.

@@ -33,7 +33,11 @@ Modules are plain declarations joined into one scope: no imports, no exports, no
 - English everywhere the user or the public sees it: UI, comments, `@description`, changelog.
 - Every version gets a `CHANGELOG.md` entry, in English, newest first.
 - Versions go up by 0.01-style steps (0.4.3 → 0.4.4), also for new features. Only the owner decides on a bigger step.
-- Publish or push only when the owner says so.
+- Pushing is publishing: Greasy Fork syncs from `main` by itself, so a push with a higher `@version` goes live to everybody. Show the change first and wait for the owner's OK before every push.
+- Only the userscript is maintained here. No Chrome extension.
+- In the browser, use only tabs you opened yourself. Never touch the tabs the owner is using.
+- After a release, leave the Greasy Fork page open.
+- If a file is missing, ask the owner for it. Do not spend tokens on rebuilding it.
 - Do not change `@name`, `@namespace` or the storage keys: installed copies would lose updates or settings.
 - `@description` at most 500 characters. No minified code (Greasy Fork rules).
 - `@grant none`, no third-party requests, no external libraries.
@@ -53,8 +57,8 @@ Turned down: checking posted scores for errors (scores are uploaded after the ma
 1. Set `version` in `package.json`, write the `CHANGELOG.md` entry, update `README.md` if a feature changed.
 2. `npm test` must pass. Then check on the real site (below).
 3. After the owner's OK: commit and push `main`.
-4. Greasy Fork: if sync is set up (script page → Admin → sync from `https://raw.githubusercontent.com/NathanZhengNaixian/practiscore-plus/main/practiscore-plus.user.js`), it follows the push. Else upload the file under Update and paste the changelog as Markdown.
-5. The owner clicks update on Greasy Fork and once more in Tampermonkey.
+4. Greasy Fork follows the push through a GitHub webhook (push event). It posts the commit message as the changelog, as Markdown, so the message of the release commit is the whole changelog entry of that version, in English. If several commits of one push change `practiscore-plus.user.js`, all their messages are joined: commit the build output once per release. The changelog of a posted version cannot be edited. If nothing arrives, look at GitHub → Settings → Webhooks → Recent Deliveries.
+5. Check that the version is live on Greasy Fork and leave the page open. The owner updates in Tampermonkey.
 
 ## Checking on the real site
 In Tampermonkey, allow file access for the extension, switch the Greasy Fork copy off, and make a local script with the same header plus
@@ -65,5 +69,8 @@ Open pages like a normal visitor, look only, change nothing.
 - Phones: results pages are fine; on the Dashboard the squad time ends off-screen after long match names, and the filter area on results pages takes almost half a screen. Phone layout is done in the Android app (repo `psplus-android`, `mobile.js`), not here.
 - iPhone and a real phone were never tested, nor Firefox and Safari.
 - Saved results and calendar marks do not sync between devices (Backup / Restore for results).
+- The `.ics` file was never really imported into any calendar. Only its content and the button flow are tested.
+- A match name that differs from the account name is only recognised after the owner adds it under `Also me` on the Dashboard.
+- Fixed Time Stages were never seen on the real site. `Time or points?` handles a Stage without times, tested on invented data only.
 - Google Calendar can only import the file on a computer. Whether a second import replaces a changed event there is unverified.
 - Ideas not built: Steel Challenge run card (which run cost you), new matches at followed clubs, per-target misses from `ts`.

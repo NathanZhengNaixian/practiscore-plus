@@ -668,6 +668,15 @@ tr.psp-me>td{background-color:#fef9c3!important}
   function tellGap(id) {
     const g = timeOrPoints(model, id, view.scope);
     if (!g) return '';
+    const names = (list) => list.map((st) => esc(stageLabel(st))).join(', ');
+    if (g.why) {
+      const why = {
+        missed: `no result with a time on ${names(g.stages)}`,
+        scoring: g.stages.length ? `${names(g.stages)} cannot be split into time and hits` : 'no Stage results yet',
+        above: 'the Stage results of the shooters above do not add up to their match result, or they missed a Stage',
+      }[g.why];
+      return `<div id="gap"><p class="say">Time or points? Not shown: ${why}.</p></div>`;
+    }
     const digits = g.mode === 'time' ? 2 : 1;
     const unit = g.mode === 'time' ? 's' : 'match pts';
     const what = g.mode === 'hf' ? 'hits' : model.type === 'idpa' ? 'points down and penalties' : 'penalties';
@@ -683,7 +692,7 @@ tr.psp-me>td{background-color:#fef9c3!important}
     const rows = g.list.map((x) => `<tr><td>${x.rank}</td><td class="l">${esc(nameOf(x.id))}</td><td>${num(x.gap)}</td>${cell(x.time)}${cell(x.hits)}</tr>`).join('');
     return `<div id="gap"><p class="say">Time or points? ${lead} ${Math.abs(g.gap).toFixed(digits)} ${unit}${n === 1 ? '' : ' on average'}: ${part('time', g.time, g.time >= g.hits)}, ${part(what, g.hits, g.hits > g.time)}.${count}</p>
       <div class="scroll"><table class="wi-t"><thead><tr><th>#</th><th class="l">Shooter</th><th>Ahead by</th><th>Time</th><th title="${tip}">${what[0].toUpperCase() + what.slice(1)}</th></tr></thead><tbody>${rows}</tbody></table></div>
-      ${note('Red: they are better there. Green: they are worse.')}</div>`;
+      ${note(`Red: they are better there. Green: they are worse.${g.untimed.length ? ` No times on ${names(g.untimed)}: that gap counts as hits.` : ''}`)}</div>`;
   }
 
   // ---------- Result card ----------
