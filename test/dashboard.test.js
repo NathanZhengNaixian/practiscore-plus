@@ -38,6 +38,24 @@ test('every upcoming event shows its Division, Class and squad', async () => {
   await t.close();
 });
 
+test('several Divisions in one match: results once, last squad remembered', async () => {
+  const id = '00000000-0000-4000-8000-000000000000';
+  const entry = (div, rank) => ({ div, cls: 'B', mem: '', dq: false, rank, of: 9, pct: 80, rankAll: rank, ofAll: 20, pctAll: 70, result: 1, hits: {}, stages: [] });
+  const matches = { [id]: { name: 'Recent Match 0', date: '2026-12-01', type: 'uspsa', entries: [entry('Production', 1), entry('Limited Optics', 2), entry('Carry Optics', 3)] } };
+  const rows = `document.addEventListener('DOMContentLoaded', () => { const r = document.querySelector('#matchesTable tbody tr'); r.after(r.cloneNode(true), r.cloneNode(true)); });`;
+  const t = await h.open('/dashboard', { script, init: rows, storage: { 'history:ann example': { on: true, matches }, lastSquads: [{ name: 'Old', date: '2020-01-01', last: '2020-01-01T09:00' }, { name: 'Other', date: '2099-01-01', last: '2099-01-01T09:00' }] } });
+  await t.idle(600);
+  assert.equal(await t.page.evaluate(() => document.querySelectorAll('#matchesTable tbody tr').length), 5);
+  assert.deepEqual(await t.page.evaluate(() => [...document.querySelectorAll('.psp-ev-res')].map((b) => b.querySelectorAll('.psp-ev-tag').length)), [3]);
+  const saved = await t.page.evaluate(() => JSON.parse(localStorage.psplus_lastSquads));
+  assert.deepEqual(saved.map((x) => x.name), ['Other'], 'one entry of Demo Match could not be read: no guess, and the old one is gone');
+  await t.close();
+  const two = `document.addEventListener('DOMContentLoaded', () => [...document.querySelectorAll('td a[href*="/shooter/"]')].slice(2).forEach((a) => a.closest('tr').remove()));`;
+  const u = await h.open('/dashboard', { script, init: two }); await u.idle(600);
+  assert.deepEqual(await u.page.evaluate(() => JSON.parse(localStorage.psplus_lastSquads)), [{ name: 'Demo Match', date: '2027-01-02', last: '2027-01-03T13:00' }], 'Sunday 1:00 PM, the later of two');
+  await u.close();
+});
+
 test('calendar: one file for all, right day and half of the day, nothing twice, changes update', async () => {
   const fs = require('fs');
   const t = await h.open('/dashboard', { script }); await t.idle(600);

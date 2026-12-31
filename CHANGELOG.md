@@ -2,6 +2,11 @@
 
 Versions follow the Greasy Fork release history. Every version goes up by one small step (0.4.4 → 0.4.5), also for new features.
 
+## 0.4.9 – Several Divisions in one match (2026-12-31)
+
+- Fixed: a match you shot in several Divisions can have one row for each under `Recent Events`. Your results now show once, not on every row again.
+- For the Android app: the Dashboard remembers when your last squad of a match starts, only in this browser. The app can then wait until you are done before it says that results are posted.
+
 ## 0.4.8 – No ads (2026-12-31)
 
 - New: ads are hidden on every page of PractiScore: the sponsor banner and background, the `Community Feed` with shop offers, the `Trusted Gun Exchange` listings and the ad boxes at the side.

@@ -2,7 +2,7 @@
 // @name         PractiScore Plus
 // @namespace    https://github.com/naixian/ps-plus
 // @license      GPL-3.0-or-later
-// @version      0.4.8
+// @version      0.4.9
 // @description  Makes PractiScore result and squadding pages easier to read. Results: match type detection, Division and Class chips, % range slider, rank chart, instant Stage heat map, personal trend, what your mistakes cost and What if. Squadding and registration: Division and Class of every shooter, squad suggestions, friends, open-slot watch. Dashboard: your Division, squad, results and calendar. Hides the ads (with a switch). No third-party requests.
 // @match        https://practiscore.com/*
 // @match        https://www.practiscore.com/*
@@ -2731,6 +2731,27 @@ function upcomingEvents(panel) {
       starts: matchTime(field('match starts')), ends: matchTime(field('match ends')), place: field('location') };
   }
 
+  const dayOf = (link) => [...link.closest('tr').cells].map((c) => squash(c.textContent)).find((x) => /^\d{4}-\d{2}-\d{2}$/.test(x)) || '';
+  const timeOf = (link, e) => entryTime({ squad: e.squad || '', starts: e.starts, ends: e.ends, day: dayOf(link) });
+
+  // When your last squad of each match starts. The Android app does not announce results before you are done.
+  function rememberLastSquads(entries) {
+    const stamp = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+    const old = store.get('lastSquads', []);
+    const read = new Map(); // match -> { name, date, last }, or null if one of its entries tells no time
+    links.forEach((link, i) => {
+      const [name, date] = [squash(link.textContent), dayOf(link)];
+      const key = `${date} ${name}`;
+      const time = entries[i] && timeOf(link, entries[i]);
+      if (!time || time.allDay || read.get(key) === null) { read.set(key, null); return; }
+      const last = stamp(time.start);
+      if (!read.has(key) || last > read.get(key).last) read.set(key, { name, date, last });
+    });
+    const recent = stamp(new Date(Date.now() - 14 * 864e5));
+    const kept = (Array.isArray(old) ? old : []).filter((x) => x && x.last > recent && !read.get(`${x.date} ${x.name}`));
+    store.set('lastSquads', [...kept, ...[...read.values()].filter(Boolean)]);
+  }
+
   const shown = []; // [link, tag, squad text, calendar mark]
   function show(link, { div, cls, squad }) {
     let tag = null;
@@ -2769,6 +2790,7 @@ function upcomingEvents(panel) {
 
   Promise.all(links.map((a) => readEntry(a.href).catch(() => null))).then((entries) => { // one failed page does not stop the others
     entries.forEach((entry, i) => show(links[i], entry || {}));
+    rememberLastSquads(entries);
     addCalendar(entries);
     align();
     window.addEventListener('resize', debounce(align, 100));
@@ -2779,9 +2801,7 @@ function upcomingEvents(panel) {
     const events = links.map((link, i) => {
       const e = entries[i];
       if (!e) return null; // its page could not be read: say nothing about it this time
-      const row = link.closest('tr');
-      const day = row && ([...row.cells].map((c) => squash(c.textContent)).find((x) => /^\d{4}-\d{2}-\d{2}$/.test(x)) || '');
-      const time = entryTime({ squad: e.squad || '', starts: e.starts, ends: e.ends, day });
+      const time = timeOf(link, e);
       if (!time) return null;
       const name = squash(link.textContent);
       return { ...time, uid: shortHash(link.pathname), title: e.div ? `${name} – ${e.div}` : name, place: e.place,
@@ -2860,7 +2880,9 @@ function upcomingEvents(panel) {
 
 // ---------- Recent Events: saved results ----------
 function recentEvents(panel) {
-  const links = [...panel.querySelectorAll('td a[href]')].filter((a) => a.origin === location.origin && resultsId(a.pathname));
+  // A match you shot in several Divisions can have a row for each: the first row gets all your results
+  const id = (a) => a.origin === location.origin && resultsId(a.pathname);
+  const links = [...panel.querySelectorAll('td a[href]')].filter((a, i, all) => id(a) && all.findIndex((b) => id(b) === id(a)) === i);
   const score = (e) => (e.dq ? 'DQ' : `${e.rank || '—'} of ${e.of} · ${Number(e.pct || 0).toFixed(1)}%`);
 
   // One line per Division, in the same place on every row
