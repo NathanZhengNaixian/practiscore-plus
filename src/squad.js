@@ -37,8 +37,7 @@ function squadModule() {
   const saveView = () => session.set(VIEW_KEY, { div: state.div, cls: state.cls });
 
   // ---------- Parse ----------
-  const SQUAD = REGISTER ? 'label.radio' : '.squadBox';
-  const TITLE_ATTRS = ['title', 'data-original-title', 'data-bs-original-title']; // Bootstrap empties title and keeps the text in the others
+  const SQUAD = REGISTER ? '.alert:has(>label input[name="squad"])' : '.squadBox';
 
   // "Division / Class", "Division", or a lone Class
   function parseMeta(text) {
@@ -55,73 +54,53 @@ function squadModule() {
     return { div: parts.join(' / ') || NO_DIV, cls: cls.toUpperCase() || NO_CLASS };
   }
 
-  // "Name (Division / Class)". Both the name and the Division may contain parentheses,
-  // so take the last balanced pair. `shown` is the text on the page: when it is the whole
-  // title, a last "(Bob)" belongs to the name.
-  function parseTitle(title, shown) {
-    const t = squash(title);
-    let i = t.length - 1;
-    if (t[i] === ')') {
-      for (let depth = 0; i >= 0; i -= 1) {
-        if (t[i] === ')') depth += 1;
-        else if (t[i] === '(' && (depth -= 1) === 0) break;
-      }
-      const meta = t.slice(i + 1, -1);
-      if (i >= 0 && !(t === shown && !meta.includes('/') && !isClassToken(meta))) return { name: t.slice(0, i).trim(), ...parseMeta(meta) };
-    }
-    return { name: t, div: NO_DIV, cls: NO_CLASS };
-  }
-
-  const seenTitles = new WeakMap(); // name element -> its last title, in case a tooltip library takes the title away
-  function titleOf(el, shown) {
-    const title = TITLE_ATTRS.map((a) => el.getAttribute(a)).find(Boolean);
-    if (title) { seenTitles.set(el, { title, shown }); return title; }
-    const old = seenTitles.get(el);
-    return old && shown && old.shown === shown ? old.title : '';
-  }
-
-  // .squadBox: a <strong> heading, then one .clearable per slot. A slot without a tooltip is open.
-  function parseSquadBox(box, i) {
-    const head = box.querySelector('strong');
-    const slots = [...box.querySelectorAll('.clearable')].map((c) => c.querySelector(':scope > span:not(.psp-sq-tag)')).filter(Boolean);
-    const people = [];
-    for (const el of slots) {
-      const shown = squash(el.textContent);
-      const title = titleOf(el, shown);
-      if (!title) continue;
-      const p = parseTitle(title, shown);
-      people.push({ el, name: p.name || shown, div: p.div, cls: p.cls });
-    }
-    return { box, label: squash(head && head.textContent) || `Squad ${i + 1}`, group: '', people, cap: slots.length, open: slots.length - people.length,
-      mine: false, putLine: (line) => (head ? head.after(line) : box.prepend(line)) };
-  }
-
   const textWithout = (node, skip) => (node.nodeType === 3 ? node.data
     : node.nodeType === 1 && !node.matches(skip) ? Array.from(node.childNodes, (n) => textWithout(n, skip)).join('') : '');
 
-  // Registration page: a radio <label> with "N open spot(s)" and a list of "Name - Division / Class".
+  // The site writes "Squad Sunday 8:30 1" on the registration page and "Sunday 8:30 1" on the squadding page.
+  // One name for both: a watched squad is the same squad on either page.
+  const squadLabel = (text, i) => `Squad ${squash(text).replace(/^(squad\s+)+/i, '') || i + 1}`;
+
+  // .squadBox: a heading, then one .ps-squad-spot per slot: "Name" and below it "Division / Class", or "Empty".
+  function parseSquadBox(box, i) {
+    const head = box.querySelector('.ps-squad-box__header') || box.querySelector('h3');
+    const people = [];
+    let open = 0;
+    const slots = [...box.querySelectorAll('.ps-squad-spot')];
+    for (const slot of slots) {
+      const el = slot.querySelector(':scope > :not(.psp-sq-tag)') || slot;
+      const small = slot.querySelector('.ps-squad-detail');
+      const name = squash(textWithout(el, '.ps-squad-detail, .psp-sq-tag, .modal, button'));
+      if (!small && (!name || /^empty$/i.test(name))) open += 1;
+      else if (name) people.push({ el, small, name, ...parseMeta(small ? small.textContent : '') });
+    }
+    return { box, label: squadLabel(head && head.textContent, i), group: '', people, cap: slots.length, open,
+      mine: false, putLine: (line) => (head ? head.after(line) : box.prepend(line)) };
+  }
+
+  // Registration page: a box with a radio <label>, "N open spots" and a list of "Name - Division / Class".
   // The green (alert-success) box is the squad you are in.
-  function parseRadio(lab, i) {
-    const box = lab.parentElement;
-    const help = lab.querySelector('.help-block');
-    const om = help && help.textContent.match(/(\d+)\s*open/i);
+  function parseRadio(box, i) {
+    const lab = box.querySelector('label');
+    const spots = lab.querySelector('[data-open-spots]');
+    const om = (spots ? spots.textContent : '').match(/(\d+)\s*open/i);
     const open = om ? +om[1] : 0;
-    const col = lab.closest('.pull-left') || box.parentElement;
-    const h4 = col && col.querySelector('h4');
-    const people = [...lab.querySelectorAll('.squadList li')].map((li) => {
+    const col = box.closest('section');
+    const head = col && col.querySelector('h2, h3, h4');
+    const people = [...box.querySelectorAll('.squadList li')].map((li) => {
       const el = [...li.querySelectorAll('span:not(.psp-sq-tag, .psp-sq-tag *, .psp-sq-orig)')].find((s) => squash(s.textContent)) || li;
       const text = squash(textWithout(el, '.psp-sq-tag'));
       const k = text.lastIndexOf(' - ');
       return k > 0 ? { el, inline: true, name: text.slice(0, k), ...parseMeta(text.slice(k + 3)) } : { el, name: text, div: NO_DIV, cls: NO_CLASS };
     });
-    return { box, label: squash(textWithout(lab, '.squadList, .help-block, .saved, .psp-sq-line')) || `Squad ${i + 1}`,
-      group: squash(h4 && h4.textContent), people, cap: people.length + open, open,
+    return { box, label: squadLabel(textWithout(lab.querySelector('.fw-semibold') || lab, '[data-open-spots], .saved, .psp-sq-line'), i),
+      group: squash(head && !box.contains(head) && head.textContent), people, cap: people.length + open, open,
       mine: box.classList.contains('alert-success'), putLine: (line) => box.prepend(line) };
   }
 
   const KEY_SEP = '\u001f';
   function parse() {
-    const boxes = [...document.querySelectorAll(SQUAD)].filter((b) => !REGISTER || b.querySelector('.squadList'));
+    const boxes = [...document.querySelectorAll(SQUAD)];
     if (!boxes.length) return null;
     const squads = boxes.map(REGISTER ? parseRadio : parseSquadBox);
     const friends = state.friends.map((f) => squash(f).toLowerCase()).filter(Boolean);
@@ -284,16 +263,16 @@ function squadModule() {
   const PAGE_CSS = `
   .psp-sq-tag{display:inline-block;margin-left:4px;padding:0 4px;border-radius:3px;font:600 10px/15px -apple-system,"Segoe UI",Roboto,sans-serif;color:#fff;vertical-align:1px;white-space:nowrap}
   .psp-sq-tag .c{margin-left:3px;padding-left:3px;border-left:1px solid rgba(255,255,255,.5)}
-  .psp-sq-orig{display:none}
+  html .squadBox .psp-sq-orig,html .psp-sq-orig{display:none}
   .psp-sq-dim{opacity:.28}
-  .psp-sq-hit{background:#fef08a;border-radius:3px}
+  .psp-sq-hit{background:#fef08a;color:#1f2937;border-radius:3px}
   .psp-sq-friend{outline:2px solid #1d4ed8;outline-offset:1px;border-radius:3px;font-weight:700}
   .psp-sq-fbox{box-shadow:0 0 0 2px #1d4ed8 inset;border-radius:4px}
   .psp-sq-pick{box-shadow:0 0 0 2px #15803d inset;border-radius:4px}
   .psp-sq-full{opacity:.35}
-  .psp-sq-line{display:block;margin:2px 0 4px;font:11px/1.35 -apple-system,"Segoe UI",Roboto,sans-serif;color:#4b5563}
-  .psp-sq-line b{color:#1f2937}
-  .psp-sq-line .pick{color:#166534;font-weight:700}
+  .psp-sq-line{display:block;margin:2px 0 4px;font:11px/1.35 -apple-system,"Segoe UI",Roboto,sans-serif;color:var(--bs-secondary-color,#4b5563)}
+  .psp-sq-line b{color:var(--bs-body-color,#1f2937)}
+  .psp-sq-line .pick{color:var(--bs-success-text-emphasis,#166534);font-weight:700}
   `;
   const MARKS = ['psp-sq-friend', 'psp-sq-hit', 'psp-sq-dim'];
   const BOX_MARKS = ['psp-sq-fbox', 'psp-sq-pick', 'psp-sq-full'];
@@ -359,6 +338,7 @@ function squadModule() {
         p.el.classList.toggle('psp-sq-hit', filtering() && p.hit);
         p.el.classList.toggle('psp-sq-dim', dim);
         if (p.inline) hideInlineMeta(p.el);
+        if (p.small) p.small.classList.toggle('psp-sq-orig', true);
         let tag = tags.get(p.el);
         if (!tag) tags.set(p.el, tag = pageSpan('psp-sq-tag'));
         const color = colors.get(p.div);
@@ -475,7 +455,7 @@ function squadModule() {
     tr.innerHTML = '<td><button type="button" class="eye">👁</button></td><td class="l"><button type="button" class="jump"></button></td>' +
       '<td></td><td><div class="stack" role="img"></div></td><td><div class="stack" role="img"></div></td><td class="m"><b></b></td>';
     return tr;
-  }, (tr, { s, rank, watched, divs, classes }) => {
+  }, (tr, { s, rank, watched, grouped, divs, classes }) => {
     const [eyeTd, nameTd, fillTd, divTd, clsTd, hitTd] = tr.cells;
     const eye = eyeTd.firstChild;
     const jump = nameTd.firstChild;
@@ -486,7 +466,7 @@ function squadModule() {
     setAttr(eye, 'aria-label', `Watch ${alertName(s)}`);
     setAttr(eye, 'title', watched ? 'Stop watching' : 'Watch: alert when a slot opens (keep this tab open)');
     setAttr(jump, 'title', friends.join(', ') || 'Click to jump to this squad');
-    setHtml(jump, `${esc(s.label)}${s.group ? ` <small class="grp">${esc(s.group)}</small>` : ''}${s.mine ? ' ★ you' : friends.length ? ' ★' : ''}` +
+    setHtml(jump, `${esc(s.label)}${grouped ? ` <small class="grp">${esc(s.group)}</small>` : ''}${s.mine ? ' ★ you' : friends.length ? ' ★' : ''}` +
       `${rank ? ` <span class="pk-badge">#${rank}</span>` : ''}`);
     setText(fillTd, `${s.people.length}/${s.cap}`);
     stack(divTd.firstChild, countBy(s.people, 'div'), divs);
@@ -540,8 +520,9 @@ function squadModule() {
       modeEls.forEach((b) => press(b, b.dataset.mode === state.mode));
     }
     tableEl.classList.toggle('flt', filtering());
+    const grouped = new Set(d.squads.map((s) => s.group)).size > 1; // one schedule only: its name says nothing
     updateRows(d.squads.filter((s) => !state.openOnly || s.open > 0)
-      .map((s) => ({ key: s.key, s, rank: ranks.get(s), watched: watched.has(s), divs, classes })));
+      .map((s) => ({ key: s.key, s, rank: ranks.get(s), watched: watched.has(s), grouped: grouped && !!s.group, divs, classes })));
   }
 
   // ---------- Input ----------
@@ -640,7 +621,7 @@ function squadModule() {
     render();
   }
   observer = new MutationObserver((list) => { if (list.some(relevant)) refresh(); });
-  observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: [...TITLE_ATTRS, 'class'] });
+  observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class'] });
 
   function reloadPrefs() {
     loadPrefs();

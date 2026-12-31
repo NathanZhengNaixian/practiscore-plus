@@ -1,9 +1,10 @@
 # practiscore.com: what the script relies on, and the scoring interface
 
-Verified read-only on live pages, 2026-12-26. No real names may be used in fixtures.
+The site was redesigned in December 2026. Sections 1, 2 and 5 describe the new pages, verified read-only on 2026-12-31. No real names may be used in fixtures.
 
 ## 1. What a results page gives us  (`/results/<x>/<uuid>`)
-Page globals (bare identifiers; may be `var` or `let`): `matchDef`, `scores`, `results`.
+`<script id="results-runtime-config" type="application/json">` holds `matchDefinition`, `matchScores`, `results` (called `matchDef`, `scores`, `results` below; the shapes did not change), `useLocalStorage`, `query` and more.
+With `useLocalStorage: true` the data would come from elsewhere. Never seen; the script shows nothing then.
 
 `results[level][i]`: level 0 = Match, 1..N = the Stages of `matchDef.match_stages` that are not `stage_deleted`, in order.
 Row = `{shooterId, division, rank, percent, result, rankCombined, percentCombined, resultCombined, details}`.
@@ -16,29 +17,28 @@ Numbers are mostly STRINGS ("100.00", "577.9870"); rank/rankCombined are numbers
   `{"division":"CO","rank":1,"percent":"100.00","result":"61.82","percentCombined":"60.45","rankCombined":19,"resultCombined":"61.82","details":{"Time":"61.82"}}`
 * idpa: result = Final (lower wins), details {PD, Time, Pen?, Bon?}. timeplus_p: result = points (higher wins), details {Time, Final}.
 * `percent` semantics everywhere: 100 = best in scope.
-* A DQ'd shooter (`sh_dq` truthy) may be missing from results; the site appends them with rank "DQ", 0 / 0%.
+* A DQ'd shooter (`sh_dq` truthy) may be missing from results; the classic view appends them with rank "DQ", 0 / 0%.
 
-`matchDef`: match_type, match_subtype, match_name, match_date, match_cats (Divisions), match_cls (Classes; the site SORTS IT IN PLACE alphabetically,
-the raw inline <script> text still has the match's own low→high order), match_ctgs (JSON string), match_stages[] {stage_number, stage_name, stage_uuid,
+`matchDef`: match_type, match_subtype, match_name, match_date, match_cats (Divisions), match_cls (Classes, in the match's own low→high order), match_ctgs (JSON string), match_stages[] {stage_number, stage_name, stage_uuid,
 stage_deleted?, stage_scoretype, stage_classifier, stage_classifiercode, stage_targets[{target_reqshots,target_deleted?}], stage_poppers},
 match_shooters[] {sh_uid (== results.shooterId == scores.shtr), sh_uuid, sh_fn, sh_ln, sh_id (member #), sh_dvp, sh_grd (Class), sh_ctgs (JSON string or array), sh_pf, sh_sqd (squad no.), sh_dq?, sh_del?}.
 
 `scores.match_scores[]` = {stage_number, stage_uuid, stage_stagescores:[{shtr, mod:"2026-09-13 13:36:28.428", ...}]}.
 `mod` ordering gives the real shooting order (live check: squads 1-6 → 1-2-3-4-5-6, 2-3-4-5-6-1, …; squad 6 mostly 6-1-3-4-5-2; a few shooters deviate because of late edits).
 
-## 2. How the site draws the table
-* Selects `#resultLevel #divisionLevel #classLevel #categoryLevel`; options carry `index` and `key` attributes; index 0 = Match / "Combined" / "Classes" / "Categories".
-* `updateTable()` (Stage or Division changed) replaces the whole innerHTML of `#mainResultsDiv` with a new `<table id="mainResultsTable">`, already filtered by Division AND Class AND Category, sorted by rank, then
-  `DataTable({paging:false, ordering:false, info:false, fixedColumns:true, scrollX:true, scrollCollapse:true, destroy:true, scroller:true, initComplete: …filter()…})`.
-* Class / Category change only runs `filter()`: column search + draw() (class is a *substring* search: "M" also matches "GM").
-  Site bug: with Class C on, switch Division (table now contains only C rows), then clear Class → the other rows never come back.
-* Division on: % and Pts are `percent`/`result` and rank; Division = Combined: the `*Combined` ones. Class/Category never change %, they hide rows.
-* First column: `<td><a class="shooterLink" shooterId="UID">RANK-First Last</a></td>` + optional badge. FixedColumns 3 clones the first column into `.DTFC_Cloned`.
-* changes are written to the URL (q_result, q_division, q_class, q_category) with pushState.
+## 2. How the site shows the results
+Bootstrap 5 with `data-bs-theme`, a Vite bundle, no jQuery and no DataTables. Both views sit in `#resultsBaseHolder > article.results-workspace > header.results-masthead (.results-masthead__meta > span = "USPSA") + #resultPanel`.
 
-Columns: uspsa Match `Name,%,Pts,Time,% psbl,Div,Class,Cats,PF,Mem #,A,C,D,M,NPM,NS,Proc,Apen`; Stage `Name,%,Stg Pts,Pts,HF,Time,Div,Class,Cats,PF,Mem #,A…Apen` (Pts here = raw points: major 5/4/2, minor 5/3/1, −10 per M/NS/P).
-timeplus Match `Name,Final,Pen,Div,Class,Cats,Mem #,<pens>,Time`; Stage the same with `Time` (= result) instead of Final and no % column.
-scsa Match `Name,USPSA#,Class,Div,Time,%,1: name…`; Stage `…,Time,%,S1 raw…S5 raw`. idpa `Name,Final,PD,Bon,Pen,Raw,Div,Class,Cats,Mem #`.
+New view (default), everything in `.rxa`:
+* `nav.rs-tabs a.rxa-viewtab[data-view]` (`.is-selected`), `.rxa-toolbar`, `.rxa-stage`. These three elements stay; their content is made anew after every choice. An element put between toolbar and stage survives.
+* Toolbar, on every tab: `.rxa-division-pills button[data-division]`, selects `.rxa-division-select .rxa-class-input .rxa-category-input .rxa-power-input` (value `all` or the name). It writes `GM` for the Class `G` too, the data does not.
+* Only on the tab `leaderboard`: `.rxa-board-stage-select` (value `match` or the Stage's uuid), rows `tr.rxa-board-row[data-shooter]`, 50 at a time.
+* Set a select and dispatch `change`: the site draws at once. After a Stage it moves the focus to its own select.
+* URL: `rx_division`, `rx_class`, `rx_boardstage`.
+
+Classic view (`?resultsExperience=1`): selects `#resultLevel #divisionLevel #classLevel #categoryLevel` (index 0 = Match / Combined / Classes / Categories; `key` = text; Classes sorted by name), table `#mainResultsTable` in `#mainResultsDiv`, rows `tr[data-rx-row-shooter]`, columns Rank, Name, %, Pts, Time, Div, Class.
+
+A Class or Category never changes %, it hides rows. Division on: numbers inside the Division; off: the `*Combined` ones.
 
 ## 3. Scoring modules (`src/`), plain function declarations, concatenated into ONE unminified IIFE userscript
 `core.js`, `model.js` are pure enough to load in Node: test/load.js concatenates them and exports the functions.
@@ -72,7 +72,8 @@ What-if rules
 * rank/n/list count only the people in scope (div+cls+cat, no DQ); pct is relative to the best of the whole scoring group.
 
 ## 4. Behaviour that must survive (from 0.3.6)
-Data bars, hide empty columns, "I am" (name fragment(s) or member #), type badge, Division/Class chips (click the active one to clear; Division in site order, Class strongest first by the match's own order, X last), % range slider (one track, two handles, keyboard), Reset (keeps I am, checkboxes, Hide charts), Hide/Show charts, tabs Rank + hits (Top 40 / Show all) / Stage heat map / Personal trend (★ Me when outside the filter) / What if, Start Stage. All UI text English. localStorage keys psplus_hideDivs (array of Division names, chosen with Leave out, or written by the Android app, which then also sets window.psPlusDivs),me,bars,hideEmpty,tab,hideCharts,sqFriends,sqOpenOnly,sqMode,sqHide,sqWatch:<slug>,squadStart. No third-party requests, no page scripts changed, never clicks squad radios.
+`bars` and `hideEmpty` may still be stored in old installs; nothing reads them.
+"I am" (name fragment(s) or member #), type badge, Division/Class chips (click the active one to clear; Division in site order, Class strongest first by the match's own order, X last), % range slider (one track, two handles, keyboard), Reset (keeps I am, Hide charts), Hide/Show charts, tabs Rank + hits (Top 40 / Show all) / Stage heat map / Personal trend (★ Me when outside the filter) / What if, Start Stage. All UI text English. localStorage keys psplus_hideDivs (array of Division names, chosen with Leave out, or written by the Android app, which then also sets window.psPlusDivs),me,tab,hideCharts,sqFriends,sqOpenOnly,sqMode,sqHide,sqWatch:<slug>,squadStart. No third-party requests, no page scripts changed, never clicks squad radios.
 
 ## 5. More facts found later (live, read-only)
 * Every page sends `<meta name="viewport" content="width=device-width, initial-scale=1">`, so phones use the narrow layout.
@@ -80,8 +81,9 @@ Data bars, hide empty columns, "I am" (name fragment(s) or member #), type badge
 * `stage_scoretype` seen in five USPSA matches: `Comstock`, `Comstock2`, `Virginia`. No Fixed Time Stage was found, so its shape in `scores` and `results` (Time 0? HF?) is unknown.
 * `ts` in `scores` packs the hits per target: 2 = 2A, 257 = A+C, 512 = 2C, 4097 = A+D, 4352 = C+D (inferred; the miss and no-shoot bits are not decoded).
 * Withdrawn shooters have `sh_del` and are missing from `results`; the site's own code does not filter `sh_del`.
-* Opening one shooter hides `#mainResultsDiv` (inline style); our panel follows that.
-* Dashboard (`/dashboard`, `/dashboard/home`): title `<account name> | Dashboard | PractiScore`; panels "Upcoming Events" (links `/<match>/shooter/<private id>`) and "Recent Events" (`tr[matchid]`, links `/results/new/<match id>`). Upcoming table sits in `.table-responsive`.
-* Own registration page: `dt/dd` pairs Division and Class, own squad = `.alert-success > label.radio`, text "Match starts: Saturday, January 02, 2027 @ 8:30 AM Match ends: …". Squad names may hold weekday and time ("Squad Sunday 1:00 12").
+* Classic view: opening one shooter hides `#mainResultsDiv` (inline style); our panel follows that.
+* Dashboard (`/dashboard`, `/dashboard/home`): title `<account name> | Dashboard | PractiScore`; `.card > .card-header h2` "Upcoming Events" (links `/<match>/shooter/<private id>`) and "Recent Events" (`#matchesTable`, links `/results/new/<match id>`). Tables sit in `.table-responsive`, dates are YYYY-MM-DD.
+* Own registration page: `dt/dd` pairs in `dl#info` (Match starts: "Saturday, January 02, 2027 @ 8:30 AM") and `dl#shooterInfo` (Division, Class). Squads: `form#squad-form .alert > label > input[name="squad"] + span > .fw-semibold` "Squad Sunday 1:00 12", `[data-open-spots]` "2 open spots"; own squad = `.alert-success`. Shooters in `.squadList li` "Name - Division / Class".
+* Squadding page: `article.squadBox > .ps-squad-box__header h3` "Sunday 1:00 12" (without "Squad", which the registration page has), slots `.ps-squad-spot` with `small.ps-squad-detail` "Open / U", or the text "Empty". `squadLabel()` makes both names the same, so a watched squad is found on both pages.
 * Can be fetched in the background, same origin: dashboard, registration, squadding, register, club, public profile, Find Events pages.
 * CANNOT: `/results/*` and `/search/*` answer background requests with a Cloudflare check. Do not try to get round it; results are saved when the user opens them.

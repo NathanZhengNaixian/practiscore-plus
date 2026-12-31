@@ -77,58 +77,53 @@ test('nothing to hide, or another sport: no change', () => {
 let h;
 before(async () => { h = await launch(); });
 after(() => h.close());
-const open = async (hideDivs, storage = {}, query = '') => {
-  const t = await h.open('/results/all/uspsa-80-6' + query, { script, storage: { hideDivs, ...storage } });
-  await t.panelReady(); await t.idle(300);
+const open = async (hideDivs, storage = {}, query = '?resultsExperience=1', extra = {}) => { // classic view: there the panel has its own Division list
+  const t = await h.open('/results/all/uspsa-80-6' + query, { script, storage: { hideDivs, ...storage }, ...extra });
+  await t.panelReady(); await t.idle(200);
   return t;
 };
-const divsShown = async (t) => [...new Set((await t.table()).map((r) => r.cells.Div))].sort();
+const divsShown = async (t) => [...new Set((await t.panel()).map((r) => r.group.split(' · ')[0]))].sort();
 
-test('results page: site table, chips and charts leave them out, and one click brings them back', async () => {
+test('results page: panel, chips and charts leave them out, the list of the site stays official, one click brings them back', async () => {
   const m = getMatch('uspsa-80-6');
   const all = divsOf(m).sort();
   const hidden = all.filter((d) => !['Carry Optics', 'Limited Optics', 'Production'].includes(d));
   assert.ok(hidden.length && all.length - hidden.length >= 2);
-  const t = await open(hidden);
-  const plain = await open([]);
-  const official = await plain.table();
-  assert.deepEqual(await divsShown(t), all.filter((d) => !hidden.includes(d)));
-  assert.equal(await t.shadow((r) => r.getElementById('gone').hidden), false);
-  assert.equal(await plain.shadow((r) => r.getElementById('gone').hidden), true, 'nobody else sees the button');
-  const rows = await t.table();
-  assert.match(rows[0].label, /^1-/); assert.equal(rows[0].cells['%'], '100.00');
-  const want = withoutDivisions(m.matchDef, m.results, new Set(hidden))[0];
-  rows.filter((r) => !/^DQ/.test(r.label)).forEach((r) => {
-    const x = want.find((y) => y.shooterId === r.id);
-    assert.equal(r.cells['%'], x.percentCombined); assert.equal(parseInt(r.label, 10), x.rankCombined);
-  });
-  await t.click('#tab-rank');
-  assert.deepEqual((await t.texts('#body .row .pb b')).filter((x) => x !== 'DQ').slice(0, 5), rows.slice(0, 5).map((r) => `${r.cells['%']}%`));
-  const chips = await t.texts('#div .chip');
-  hidden.forEach((d) => assert.ok(!chips.includes(d), d));
-  assert.match(await t.text('#scope'), /without/);
-  // Stage view
-  await t.choose('#resultLevel', 2); await t.idle(300);
-  assert.equal((await t.table())[0].cells['%'], '100.00'); assert.deepEqual((await divsShown(t)).filter((d) => hidden.includes(d)), []);
-  await t.choose('#resultLevel', 0); await t.idle(300);
-  // inside a Division nothing changes
-  const co = await t.page.evaluate(() => [...document.querySelector('#divisionLevel').options].findIndex((o) => o.text === 'Carry Optics'));
-  await t.choose('#divisionLevel', co); await plain.choose('#divisionLevel', co); await t.idle(300); await plain.idle(300);
-  assert.deepEqual(await t.table(), await plain.table());
-  // a hidden Division picked in the site's own list still opens
-  const at = await t.page.evaluate((d) => [...document.querySelector('#divisionLevel').options].findIndex((o) => o.text === d), hidden[0]);
-  await t.choose('#divisionLevel', at); await t.idle(400); await plain.choose('#divisionLevel', at); await plain.idle(300);
-  assert.deepEqual(await t.table(), await plain.table());
-  await t.choose('#divisionLevel', 0); await t.idle(400);
-  assert.deepEqual(await divsShown(t), all.filter((d) => !hidden.includes(d)));
-  // and back
-  await t.click('#gone button'); await t.idle(400);
-  assert.deepEqual(await t.table(), official, 'exactly the official table again');
-  await t.click('#gone button'); await t.idle(400);
-  assert.deepEqual(await t.table(), rows);
-  for (const tab of ['heat', 'trend', 'whatif']) { await t.click(`#tab-${tab}`); assert.doesNotMatch(await t.html('#body'), /NaN|undefined|Infinity/, tab); }
-  assert.deepEqual(t.errors, []);
-  await t.close(); await plain.close();
+  for (const query of ['', '?resultsExperience=1']) {
+    const t = await open(hidden, {}, query);
+    const plain = await open([], {}, query);
+    const official = await plain.panel();
+    const site = await plain.table();
+    assert.deepEqual(await t.table(), site);
+    assert.deepEqual(await divsShown(t), all.filter((d) => !hidden.includes(d)));
+    assert.equal(await t.shadow((r) => r.getElementById('gone').hidden), false);
+    assert.equal(await plain.shadow((r) => r.getElementById('gone').hidden), true, 'nobody else sees the button');
+    const rows = await t.panel();
+    assert.deepEqual([rows[0].rank, rows[0].pct], ['1', '100.00%']);
+    const want = withoutDivisions(m.matchDef, m.results, new Set(hidden))[0].filter((x) => !who(m).get(x.shooterId).sh_dq);
+    assert.deepEqual(rows.filter((r) => r.rank !== 'DQ').map((r) => [r.rank, r.pct]), want.map((x) => [String(x.rankCombined), `${x.percentCombined}%`]));
+    await t.click('#leave');
+    assert.match(await t.text('#scope'), /without/);
+    // Stage view
+    await t.site('level', 2);
+    assert.equal((await t.panel())[0].pct, '100.00%'); assert.deepEqual((await divsShown(t)).filter((d) => hidden.includes(d)), []);
+    await t.site('level', 0);
+    // inside a Division nothing changes, also not in one that is left out
+    for (const d of ['Carry Optics', hidden[0]]) {
+      await t.site('div', d); await plain.site('div', d);
+      assert.deepEqual(await t.panel(), await plain.panel(), d);
+    }
+    await t.site('div', 0);
+    assert.deepEqual(await divsShown(t), all.filter((d) => !hidden.includes(d)));
+    // and back
+    await t.click('#gone button'); await t.idle(100);
+    assert.deepEqual(await t.panel(), official, 'exactly the official numbers again');
+    await t.click('#gone button'); await t.idle(100);
+    assert.deepEqual(await t.panel(), rows);
+    for (const tab of ['heat', 'trend', 'whatif']) { await t.click(`#tab-${tab}`); assert.doesNotMatch(await t.html('#body'), /NaN|undefined|Infinity/, tab); }
+    assert.deepEqual(t.errors, []);
+    await t.close(); await plain.close();
+  }
 });
 
 test('your own Division stays, saved results and the result card stay official', async () => {
@@ -151,19 +146,19 @@ test('Leave out: pick Divisions on the page, kept for the next match', async () 
   const all = divsOf(m);
   const s = m.matchDef.match_shooters.find((x) => !x.sh_dq && x.sh_dvp === 'Carry Optics' && m.results[0].some((r) => r.shooterId === x.sh_uid));
   const t = await open([], { me: `${s.sh_fn} ${s.sh_ln}` });
-  const official = await t.table();
+  const official = await t.panel();
   const pick = (d) => t.click(`#out [data-out="${d}"]`);
   const saved = () => t.page.evaluate(() => JSON.parse(localStorage.getItem('psplus_hideDivs')));
   assert.equal(await t.shadow((r) => r.getElementById('out').hidden), true, 'closed at first');
   await t.click('#leave');
-  assert.deepEqual(await t.texts('#out .chip'), (await t.texts('#div .chip')).slice(1), 'same order as the Division chips');
+  assert.deepEqual(await t.texts('#out .chip'), await t.page.evaluate(() => [...document.querySelector('#divisionLevel').options].slice(1).map((o) => o.text)), 'same order as on the site');
   assert.equal((await t.texts('#out .chip')).length, all.length);
   assert.equal(await t.shadow((r) => r.querySelector('#out [data-out="Carry Optics"]').disabled), true, 'your own Division stays');
   await pick('Open'); await t.idle(300); await pick('PCC'); await t.idle(300);
   assert.deepEqual(await saved(), ['Open', 'PCC']);
   assert.deepEqual(await divsShown(t), all.filter((d) => !['Open', 'PCC'].includes(d)).sort());
   const want = withoutDivisions(m.matchDef, m.results, new Set(['Open', 'PCC']))[0];
-  (await t.table()).filter((r) => !/^DQ/.test(r.label)).forEach((r) => assert.equal(r.cells['%'], want.find((y) => y.shooterId === r.id).percentCombined));
+  assert.deepEqual((await t.panel()).filter((r) => r.rank !== 'DQ').map((r) => r.pct), want.filter((x) => !who(m).get(x.shooterId).sh_dq).map((x) => `${x.percentCombined}%`));
   assert.deepEqual(await t.shadow((r) => [...r.querySelectorAll('#out [aria-pressed=true]')].map((c) => c.textContent).sort()), ['Open', 'PCC']);
   // the choice is used on the next page, too
   const keep = await saved();
@@ -178,7 +173,7 @@ test('Leave out: pick Divisions on the page, kept for the next match', async () 
   await next.close();
   await pick('Open'); await t.idle(300); await pick('PCC'); await t.idle(300);
   assert.deepEqual(await saved(), []);
-  assert.deepEqual(await t.table(), official, 'nothing picked = the official table');
+  assert.deepEqual(await t.panel(), official, 'nothing picked = the official table');
   assert.deepEqual(t.errors, []);
   await t.close();
 });
@@ -191,14 +186,14 @@ test('Leave out is only there for USPSA, and not in the Android app', async () =
   const t = await open(['Open']);
   assert.equal(await t.shadow((r) => r.getElementById('leave').hidden), false);
   await t.page.evaluate(() => { window.psPlusDivs = true; });
-  await t.choose('#classLevel', 1); await t.idle(300);
+  await t.site('cls', 1);
   assert.equal(await t.shadow((r) => r.getElementById('leave').hidden), true);
   await t.close();
 });
 
 test('Division drawer and Leave out drawer: one place, and they never contradict each other', async () => {
   const t = await open([]);
-  const official = await t.table();
+  const official = await t.panel();
   const shut = (id) => t.shadow((r, x) => r.getElementById(x).hidden, id);
   const expanded = () => t.shadow((r) => [...r.querySelectorAll('[data-drawer]')].map((b) => b.getAttribute('aria-expanded')).join());
   assert.deepEqual([await shut('div'), await shut('out'), await expanded()], [true, true, 'false,false']);
@@ -222,7 +217,7 @@ test('Division drawer and Leave out drawer: one place, and they never contradict
   await t.click('#reset'); await t.idle(300);
   assert.equal(await shut('div'), true); assert.deepEqual(await divsShown(t), now);
   await t.click('#leave'); await t.click('#out [data-out="PCC"]'); await t.idle(250); await t.click('#out [data-out="Open"]'); await t.idle(300);
-  assert.deepEqual(await t.table(), official);
+  assert.deepEqual(await t.panel(), official);
   assert.deepEqual(t.errors, []);
   await t.close();
 });
@@ -246,9 +241,7 @@ test('typing "I am" brings your own Division back at once', async () => {
 test('Class buttons run from the strongest down, whichever way round the match stores its Classes', async () => {
   const want = ['All Class', 'GM', 'M', 'A', 'B', 'C', 'D', 'U'];
   for (const stored of [['U', 'D', 'C', 'B', 'A', 'M', 'GM'], ['GM', 'M', 'A', 'B', 'C', 'D', 'U'], ['D', 'C', 'B', 'A', 'M', 'GM', 'U'], ['U', 'GM', 'M', 'A', 'B', 'C', 'D'], ['A', 'B', 'C', 'D', 'GM', 'M', 'U']]) {
-    // the panel reads the first script with match_cls in it
-    const t = await h.open('/results/all/uspsa-80-6', { script, init: `document.addEventListener('DOMContentLoaded', () => { const s = document.createElement('script'); s.type = 'text/plain'; s.textContent = ${JSON.stringify('"match_cls":' + JSON.stringify(stored) + ' '.repeat(600))}; document.documentElement.prepend(s); });` });
-    await t.panelReady(); await t.idle(200);
+    const t = await open([], {}, '', { patch: (c) => { c.matchDefinition.match_cls = stored; } });
     const got = await t.texts('#cls .chip');
     assert.deepEqual(got, want, stored.join());
     await t.close();
@@ -276,27 +269,10 @@ test('official totals of 0 stay 0, Stages without results stay as they are, simi
   const hole = m.results.slice(); hole[3] = null;
   assert.equal(withoutDivisions(m.matchDef, hole, new Set(['Open']))[3], null);
   // "PCC Optics" and "Production Optics" both shorten to PO
-  const rename = `document.addEventListener('DOMContentLoaded', () => { const n = { PCC: 'PCC Optics', Production: 'Production Optics' };
-    matchDef.match_shooters.forEach((s) => { s.sh_dvp = n[s.sh_dvp] || s.sh_dvp; });
-    document.querySelectorAll('#divisionLevel option').forEach((o) => { if (n[o.text]) { o.text = n[o.text]; if (o.getAttribute('key')) o.setAttribute('key', o.text); } }); });`;
-  const t = await h.open('/results/all/uspsa-80-6', { script, storage: { hideDivs: ['PCC Optics'] }, init: rename });
-  await t.panelReady(); await t.idle(400);
+  const long = { PCC: 'PCC Optics', Production: 'Production Optics' };
+  const t = await open(['PCC Optics'], {}, '', { patch: (c) => { c.matchDefinition.match_shooters.forEach((x) => { x.sh_dvp = long[x.sh_dvp] || x.sh_dvp; }); c.matchDefinition.match_cats = c.matchDefinition.match_cats.map((d) => long[d] || d); } });
   const shown = await divsShown(t);
   assert.ok(shown.includes('Production Optics') && !shown.includes('PCC Optics'), String(shown));
-  await t.close();
-});
-
-test('saved results stay official when the page adds Stages later', async () => {
-  const m = getMatch('uspsa-80-6');
-  const row = m.results[0].find((r) => who(m).get(r.shooterId).sh_dvp === 'Carry Optics' && !who(m).get(r.shooterId).sh_dq);
-  const s = who(m).get(row.shooterId);
-  const t = await open(divsOf(m).filter((d) => d !== 'Carry Optics').slice(0, 3), { me: `${s.sh_fn} ${s.sh_ln}` });
-  const official = (await t.page.evaluate((id) => { results.push(results[1]); return results[0].find((r) => r.shooterId === id).rankCombined; }, row.shooterId)) !== undefined;
-  assert.ok(official);
-  await t.choose('#resultLevel', 1); await t.idle(300); await t.choose('#resultLevel', 0); await t.idle(300);
-  await t.click('#gone button'); await t.idle(400);
-  const back = (await t.table()).find((r) => r.id === row.shooterId);
-  assert.equal(parseInt(back.label, 10), row.rankCombined); assert.equal(back.cells['%'], row.percentCombined);
   await t.close();
 });
 
@@ -305,7 +281,7 @@ test('What if names an Overall without some Divisions; a first name that fits ma
   await t.click('#only'); await t.click('#div .chip:text-is("Carry Optics")'); await t.idle(300);
   await t.click('#tab-whatif');
   assert.match(await t.text('#wi-out'), /Overall without (Open, PCC|PCC, Open): \d+ of/);
-  await t.click('#reset'); await t.idle(300);
+  await t.click('#reset'); await t.click('#tab-rank'); await t.idle(300);
   const m = getMatch('uspsa-80-6');
   const letter = 'e';
   assert.ok(new Set(m.matchDef.match_shooters.filter((s) => `${s.sh_fn} ${s.sh_ln}`.toLowerCase().includes(letter)).map((s) => s.sh_dvp)).size > 3);
@@ -327,14 +303,9 @@ test('every Division on the list; another tab; the search box; long button on a 
   await t.page.evaluate(() => { localStorage.setItem('psplus_hideDivs', '["Open"]'); window.dispatchEvent(new StorageEvent('storage', { key: 'psplus_hideDivs' })); });
   await t.idle(500);
   assert.ok(!(await divsShown(t)).includes('Open')); assert.equal(await t.text('#gone'), 'Without Open');
-  // the search box keeps its text
-  await t.page.evaluate(() => jQuery('#mainResultsTable').DataTable().search('Carry').draw()); await t.idle(200);
-  const n = (await t.table()).length; assert.ok(n > 0 && n < 60);
-  await t.click('#out [data-out="PCC"]'); await t.idle(500);
-  assert.equal(await t.page.evaluate(() => jQuery('#mainResultsTable').DataTable().search()), 'Carry');
-  assert.equal((await t.table()).length, n);
   await t.click('#reset'); await t.idle(300);
-  for (const d of ['Limited', 'Limited Optics', 'Production', 'Single Stack']) { await t.click(`#out [data-out="${d}"]`).catch(async () => { await t.click('#leave'); await t.click(`#out [data-out="${d}"]`); }); await t.idle(200); }
+  await t.click('#leave');
+  for (const d of ['Limited', 'Limited Optics', 'Production', 'Single Stack']) { await t.click(`#out [data-out="${d}"]`); await t.idle(200); }
   await t.page.setViewportSize({ width: 360, height: 800 }); await t.idle(300);
   const [chip, panel] = await t.shadow((r) => [r.querySelector('#gone .chip').getBoundingClientRect().right, r.querySelector('.panel').getBoundingClientRect().right]);
   assert.ok(chip <= panel, `${chip} inside ${panel}`);

@@ -47,7 +47,7 @@ async function quiet(page, ms) { await page.waitForTimeout(ms); await page.evalu
 async function run(h, spec, withScript, profiled) {
   const [, , stages] = spec.split('-').map(Number);
   const R = { steps: {} };
-  const t = await h.open('/results/all/' + spec, { script: withScript ? script : null, init: probe, storage: { tab: 'rank', me: '' } });
+  const t = await h.open('/results/all/' + spec + '?resultsExperience=1', { script: withScript ? script : null, init: probe, storage: { tab: 'rank', me: '' } });
   const cdp = await t.ctx.newCDPSession(t.page);
   await cdp.send('Performance.enable', { timeDomain: 'threadTicks' });
   if (profiled) { await cdp.send('Profiler.enable'); await cdp.send('Profiler.setSamplingInterval', { interval: 200 }); }
@@ -68,7 +68,6 @@ async function run(h, spec, withScript, profiled) {
     const x = await t.page.evaluate(() => ({ ready: __site.readyAt, panel: __probe.panelAt, last: __probe.lastChange, start: __usStart }));
     R.panelMs = x.panel - x.ready; R.panelFromStartMs = x.panel - x.start;
   } else await quiet(t.page, 700);
-  R.siteDrawMs = await t.page.evaluate(() => __site.lastMs);
   R.loadCpu = await metrics(cdp);
   const heap = async () => { await cdp.send('HeapProfiler.collectGarbage'); return (await cdp.send('Runtime.getHeapUsage')).usedSize / 1048576; };
   R.heapLoadMB = await heap();

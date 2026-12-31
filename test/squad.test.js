@@ -38,12 +38,13 @@ async function custom(url, html, opt = {}) {
   // harness.open adds its own route for foreign hosts only, so ours stays in place
   return open(url, { ...opt, context: ctx });
 }
-const slot = (name, meta, attr = 'title') => `<span class="clearable"><span ${attr}="${name} (${meta})">${name}</span></span>`;
-const EMPTY = '<span class="clearable"><span>Empty</span></span>';
-const box = (label, ...slots) => `<div class="squadBox"><strong>${label}</strong>${slots.join('')}</div>`;
+const spot = (inner) => `<div class="ps-squad-spot"><div class="flex-grow-1">${inner}</div></div>`;
+const slot = (name, meta) => spot(`${name} ${meta ? `<small class="ps-squad-detail">${meta}</small>` : ''}`);
+const EMPTY = spot('<span class="text-body-secondary">Empty</span>');
+const box = (label, ...slots) => `<article class="squadBox"><div class="ps-squad-box__header"><h3>${label}</h3></div>${slots.join('')}</article>`;
 const squadding = (...boxes) => `<div class="squadding">${boxes.join('')}</div>`;
-const radio = (label, open, ...people) => `<div class="alert"><label class="radio"><input type="radio" name="s"> ${label}
-  <span class="help-block">${open} open spot(s)</span><div class="squadList"><ul>${people.map((p) => `<li><span>${p}</span></li>`).join('')}</ul></div></label></div>`;
+const radio = (label, open, ...people) => `<div class="alert"><label><input type="radio" name="squad"> <span><span class="fw-semibold">${label}</span>
+  <span data-open-spots="">${open} open spots</span></span></label><div class="squadList"><h4>Current Shooters</h4><ul>${people.map((p) => `<li><span>${p}</span></li>`).join('')}</ul></div></div>`;
 
 // Everything the user sees, in a form that both versions share
 const visible = (t) => t.page.evaluate(() => {
@@ -54,9 +55,9 @@ const visible = (t) => t.page.evaluate(() => {
   return {
     title: document.title,
     tags: all(document, '.psp-sq-tag').map((e) => `${flat(e.previousElementSibling.innerText)} | ${flat(e.innerText)} | ${e.title} | ${e.classList.contains('psp-sq-dim')}`),
-    names: all(document, '.squadBox .clearable > span:first-child, .squadList li > span:first-child').map((e) => `${flat(e.innerText)} ${['friend', 'hit', 'dim'].filter((c) => e.classList.contains('psp-sq-' + c))}`),
-    boxes: all(document, '.squadBox, form .alert').map((e) => ['fbox', 'pick', 'full'].filter((c) => e.classList.contains('psp-sq-' + c)).join()),
-    lines: all(document, '.psp-sq-line').map((e) => `${e.previousElementSibling ? e.previousElementSibling.tagName : 'first'}: ${flat(e.innerText)}`),
+    names: all(document, '.squadBox .clearable > span:first-child, .ps-squad-spot > .flex-grow-1, .squadList li > span:first-child').map((e) => `${flat(e.innerText)} ${['friend', 'hit', 'dim'].filter((c) => e.classList.contains('psp-sq-' + c))}`),
+    boxes: all(document, '.squadBox, form .alert:not(.d-none)').map((e) => ['fbox', 'pick', 'full'].filter((c) => e.classList.contains('psp-sq-' + c)).join()),
+    lines: all(document, '.psp-sq-line').map((e) => flat(e.innerText)),
     sum: flat(r.querySelector('#sum').innerText),
     alert: flat(r.querySelector('#alert').innerText),
     chips: all(r, '.chip').filter(shown).map((e) => `${e.classList.contains('on') ? '*' : ''}${flat(e.innerText)}`),
@@ -95,17 +96,17 @@ const SCENES = [
   ['watch', {}, async (t) => { await (await t.locator('.eye')).nth(1).click(); await (await t.locator('.eye')).nth(0).click(); }],
   ['hidden', { sqHide: true }, async () => {}],
 ];
-for (const url of [SQ, SQ + '?tooltip=1', REG]) {
+for (const url of [SQ, REG]) { // 0.3.6 reads the page as it was, the script of today the page of today: the user has to see the same
   for (const [name, storage, act] of SCENES) {
     test(`same as 0.3.6: ${url} – ${name}`, async () => {
       const seen = [];
       for (const script of [OLD, NEW]) {
-        const t = await open(url, { script, storage });
+        const t = await open(script === OLD ? url + '?old=1' : url, { script, storage });
         await act(t);
         await t.idle(100);
         seen.push(await visible(t));
         assert.deepEqual(t.errors, []);
-        if (url === REG) assert.equal(await t.page.evaluate(() => window.__radioClicks), 0);
+        if (url === REG && script === NEW) assert.equal(await t.page.evaluate(() => window.__radioClicks), 0);
         await t.close();
       }
       assert.ok(seen[0].tags.length > 100);
@@ -174,25 +175,25 @@ test('sees text-only and attribute-only changes, a replaced container, squads th
   let t = await open(REG);
   const spots = () => t.page.evaluate(() => document.querySelectorAll('.psp-sq-line b')[0].textContent);
   const n = +(await spots()).split('/')[0];
-  await t.page.evaluate(() => { document.querySelector('.help-block').firstChild.data = '9 open spot(s)'; });
+  await t.page.evaluate(() => { document.querySelector('[data-open-spots]').firstChild.data = '9 open spots'; });
   await t.idle(300);
   assert.equal(await spots(), `${n}/${n + 9}`);
-  await t.page.evaluate(() => { document.querySelector('.alert-success').classList.remove('alert-success'); document.querySelector('form .alert').classList.add('alert-success'); });
+  await t.page.evaluate(() => { document.querySelector('.alert-success').classList.remove('alert-success'); document.querySelector('form .squadList').parentElement.classList.add('alert-success'); });
   await t.idle(300);
   assert.match((await t.texts('.jump'))[0], /★ you$/);
   assert.equal((await t.texts('.jump')).filter((x) => /★ you/.test(x)).length, 1);
   await t.close();
 
   t = await open(SQ);
-  await t.page.evaluate(() => { document.querySelector('.squadBox .clearable > span').title = 'New Person (PCC / GM)'; });
+  await t.page.evaluate(() => { document.querySelector('.ps-squad-detail').textContent = 'PCC / GM'; });
   await t.idle(300);
   assert.equal((await tagTexts(t))[0], 'PCCGM');
   await t.page.evaluate(() => { const o = document.querySelector('.squadding'); const c = document.createElement('div'); c.className = 'squadding'; c.innerHTML = window.__squadHtml; o.parentNode.replaceChild(c, o); });
   await t.idle(300);
   assert.ok((await tagTexts(t)).length > 100);
-  await t.page.evaluate(() => { document.querySelector('.squadBox .clearable').innerHTML = '<span>Empty</span>'; });
+  await t.page.evaluate(() => { document.querySelector('.ps-squad-spot').firstElementChild.innerHTML = '<span class="text-body-secondary">Empty</span>'; });
   await t.idle(300);
-  assert.equal(await t.page.evaluate(() => document.querySelector('.squadBox .clearable').children.length), 1);
+  assert.equal(await t.page.evaluate(() => document.querySelector('.ps-squad-spot').children.length), 1);
   await t.close();
 
   t = await custom('/late/squadding', '<main></main>', { wait: false });
@@ -207,28 +208,22 @@ test('sees text-only and attribute-only changes, a replaced container, squads th
 // ---------- parsing ----------
 test('names, Divisions and lone Classes', async () => {
   const t = await custom('/m/squadding', squadding(box('Squad 1',
-    slot('Ann (AJ) Fixture', 'Open / A'), slot('Bob Fixture', 'MM'), slot('Cat Fixture', 'DM'), slot('Dan Fixture', 'PCC (Pistol Caliber) / B'),
-    slot('Eve Fixture', 'Production'), slot('Fay Fixture', '/ C'), slot('Gus Fixture', 'Rifle 5.56/.223 / M'),
-    '<span class="clearable"><span title="Hal (Buddy)">Hal (Buddy)</span></span>',
-    '<span class="clearable"><span title="" data-original-title="Ian Fixture (Limited / D)">Ian Fixture</span></span>',
-    '<span class="clearable"><span data-bs-original-title="Joy Fixture (Limited / U)">Joy Fixture</span></span>',
+    slot('Ann (AJ) Fixture', 'Open\n / A'), slot('Bob Fixture', 'MM'), slot('Cat Fixture', 'DM'), slot('Dan Fixture', 'PCC (Pistol Caliber) / B'),
+    slot('Eve Fixture', 'Production'), slot('Fay Fixture', '/ C'), slot('Gus Fixture', 'Rifle 5.56/.223 / M'), slot('Hal (Buddy)', ''),
     slot('Kim &lt;b&gt;x&lt;/b&gt;', 'Open / X'), EMPTY)));
   const titles = await t.page.evaluate(() => [...document.querySelectorAll('.psp-sq-tag')].map((e) => e.title));
   assert.deepEqual(titles, ['Open / A', 'No division / MM', 'No division / DM', 'PCC (Pistol Caliber) / B', 'Production / no class', 'No division / C',
-    'Rifle 5.56 / .223 / M', 'No division / no class', 'Limited / D', 'Limited / U', 'Open / X']);
-  assert.equal(await t.text('#sum'), '11 shooters · 1 open · 1 squads');
-  // A tooltip library takes the title away for a moment: not an open slot
-  await t.page.evaluate(() => document.querySelector('.squadBox .clearable > span').removeAttribute('title'));
-  await t.idle(300);
-  assert.equal(await t.text('#sum'), '11 shooters · 1 open · 1 squads');
+    'Rifle 5.56 / .223 / M', 'No division / no class', 'Open / X']);
+  assert.equal(await t.text('#sum'), '9 shooters · 1 open · 1 squads');
+  assert.equal(await t.page.evaluate(() => [...document.querySelectorAll('.ps-squad-detail')].every((e) => !e.getClientRects().length)), true, 'the tag replaces the line below the name');
   assert.deepEqual(t.errors, []);
   await t.close();
 });
 
 test('registration page: brackets, extra markup, no element around the name', async () => {
-  const t = await custom('/m/shooter/1', `<form><div class="pull-left"><h4>Day 1</h4>${radio('Squad 1', 1,
+  const t = await custom('/m/shooter/1', `<form><section><h3>Day 1</h3>${radio('Squad 1', 1,
     'Ann (AJ) Fixture - PCC (Pistol) / A', 'Bob Fixture', 'Cat - Lee Fixture - Limited / MM', '<b>Dan</b> Fixture -\n Open / B')}
-    <div class="alert"><label class="radio">Squad 2 <span class="help-block">Full</span><div class="squadList"><ul><li>Eve Fixture - Open / C</li></ul></div></label></div></div></form>`);
+    <div class="alert"><label><input type="radio" name="squad"> Squad 2 <span data-open-spots="">Full</span></label><div class="squadList"><ul><li>Eve Fixture - Open / C</li></ul></div></div></section></form>`);
   const got = () => t.page.evaluate(() => [...document.querySelectorAll('.squadList li')].map((e) => e.innerText.replace(/\s+/g, ' ').trim()));
   const seen = await got(); // name + tag, the original "- Division / Class" text is hidden
   assert.match(seen[0], /^Ann \(AJ\) FixtureP/);
@@ -250,17 +245,17 @@ test('IDPA: DM counts as strongest for "stronger shooters"', async () => {
 
 // ---------- watch ----------
 test('watch: twins in two groups are separate; a 0.3.6 entry still covers both', async () => {
-  const day = (g, open) => `<div class="pull-left"><h4>${g}</h4>${radio('Squad 1', open, 'Ann Fixture - Open / A')}</div>`;
+  const day = (g, open) => `<section><h3>${g}</h3>${radio('Squad 1', open, 'Ann Fixture - Open / A')}</section>`;
   let sun = 0;
   const html = () => `<form>${day('Sat', 0)}${day('Sun', sun)}</form>`;
   let t = await custom('/m/shooter/1', html, { title: 'Registration' });
   const on = () => t.shadow((r) => [...r.querySelectorAll('.eye')].map((e) => e.getAttribute('aria-pressed') === 'true'));
   await (await t.locator('.eye')).nth(1).click();
   assert.deepEqual(await on(), [false, true]);
-  await t.page.evaluate(() => { document.querySelector('.help-block').textContent = '2 open spots'; });
+  await t.page.evaluate(() => { document.querySelector('[data-open-spots]').textContent = '2 open spots'; });
   await t.idle(300);
   assert.equal(await t.page.title(), 'Registration');
-  await t.page.evaluate(() => { document.querySelectorAll('.help-block')[1].textContent = '1 open spot'; });
+  await t.page.evaluate(() => { document.querySelectorAll('[data-open-spots]')[1].textContent = '1 open spot'; });
   await waitAlert(t);
   assert.equal(await t.page.title(), '● Open slot: Squad 1 (Sun) – Registration');
   await t.close();
@@ -274,7 +269,7 @@ test('watch: twins in two groups are separate; a 0.3.6 entry still covers both',
 });
 
 test('watch survives a changed label, a reload, and shows on the other page', async () => {
-  const labels = ['Squad 1', 'Squad 2 - Start Stage 2', 'Friday AM', 'Squad 12'];
+  const labels = ['Squad 1', 'Squad 2 - Start Stage 2', 'Friday AM', '12'];
   const html = () => squadding(...labels.map((l) => box(l, slot('Ann Fixture', 'Open / A'))));
   let t = await custom('/m/squadding', html, { title: 'Demo Match Squadding | PractiScore' });
   const on = async () => { const w = await t.shadow((r) => [...r.querySelectorAll('.eye')].map((e) => e.classList.contains('on'))); return labels.filter((_, i) => w[i]); };
@@ -285,16 +280,16 @@ test('watch survives a changed label, a reload, and shows on the other page', as
   assert.deepEqual(await on(), [labels[1], labels[2]]);
   await (await t.locator('.eye')).nth(1).click();
   assert.deepEqual(await on(), [labels[2]]);
-  assert.deepEqual(await ls(t, 'sqWatch:m'), ['Friday morning']);
+  assert.deepEqual(await ls(t, 'sqWatch:m'), ['Squad Friday morning']);
   // the alert follows the site's own title and goes away again
   await t.page.evaluate((e) => document.querySelectorAll('.squadBox')[2].insertAdjacentHTML('beforeend', e), EMPTY);
   await waitAlert(t);
-  assert.equal(await t.text('#alert'), '● Open slot in watched squad: Friday morning (1)');
+  assert.equal(await t.text('#alert'), '● Open slot in watched squad: Squad Friday morning (1)');
   await t.page.evaluate(() => { document.title = 'Changed | PractiScore'; document.querySelectorAll('.squadBox')[2].lastChild.remove(); });
   await waitAlert(t, false);
   assert.equal(await t.page.title(), 'Changed | PractiScore');
   // same list on the registration page
-  const r = await custom('/m/shooter/1', `<form>${radio('Friday morning', 0, 'Ann Fixture - Open / A')}${radio('Squad 2', 1, 'Bob Fixture - Open / A')}</form>`, { context: t.ctx });
+  const r = await custom('/m/shooter/1', `<form>${radio('Squad Friday morning', 0, 'Ann Fixture - Open / A')}${radio('Squad 2', 1, 'Bob Fixture - Open / A')}</form>`, { context: t.ctx });
   assert.deepEqual(await r.shadow((x) => [...x.querySelectorAll('.eye')].map((e) => e.classList.contains('on'))), [true, false]);
   await t.ctx.close();
 });
@@ -346,7 +341,7 @@ test('chips survive the reload; Reset clears them; a picked Class nobody has lef
   await t.click('.chip[data-v=B]');
   await t.page.reload(); await t.panelReady();
   assert.equal(await t.text('.chip.on'), 'B 1');
-  await t.page.evaluate(() => document.querySelectorAll('.clearable')[1].remove());
+  await t.page.evaluate(() => document.querySelectorAll('.ps-squad-spot')[1].remove());
   await t.idle(300);
   assert.equal(await t.text('.chip.on'), 'B 0');
   await t.click('#reset');

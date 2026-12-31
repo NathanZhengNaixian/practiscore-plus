@@ -10,8 +10,6 @@ function resultsModule() {
 
   const state = {
     me: String(store.get('me', '') || ''),
-    bars: store.get('bars', true),
-    hideEmpty: store.get('hideEmpty', true),
     tab: store.get('tab', 'rank'),
     hideCharts: store.get('hideCharts', false),
     min: 0, max: 100, // % range
@@ -25,34 +23,73 @@ function resultsModule() {
   if (!TABS.some(([k]) => k === state.tab)) state.tab = 'rank';
 
   const $ = (q) => document.querySelector(q);
-  const jq = () => window.jQuery;
 
   // ---------- Page data ----------
+  // The page carries the whole match as JSON. Without it there is nothing to show.
+  let data; // { def, scores, results }; null = not on this page
   let model = null;
-  let fromTable = null; // the table a fallback model was read from
-  let source = {}; // which page data the model was built from
-  /* eslint-disable no-undef */
-  function readGlobals() { // the page may declare these with var or let, so use the bare names
-    try {
-      if (typeof matchDef === 'undefined' || typeof results === 'undefined') return null;
-      const size = results ? results.length : 0;
-      if (model && !fromTable && source.results === results && source.size === size) return hideDivisions() || model; // same data
-      // Read again from the same list: what was read before is the official data, the list itself may be without some Divisions
-      const old = source.results === results ? source.levels : [];
-      if (source.results !== results) gone = new Set();
-      source = { results, size, levels: results.map((l, i) => old[i] || (Array.isArray(l) ? l.slice() : l)) };
-      official = buildModel(matchDef, typeof scores === 'undefined' ? null : scores, source.levels);
-      if (official) try { saveMyResults(official, matchDef); } catch (e) { /* saving is optional */ }
-      return hideDivisions(true) || official;
-    } catch (e) { return null; }
+  let official = null; // the model with the site's own numbers
+  function readData() {
+    if (data) return true;
+    const el = document.getElementById('results-runtime-config');
+    if (!el) return false;
+    if (data === undefined) {
+      data = null;
+      try {
+        const c = JSON.parse(el.textContent);
+        official = buildModel(c.matchDefinition, c.matchScores, c.results);
+        if (official) data = { def: c.matchDefinition, scores: c.matchScores, results: c.results };
+      } catch (e) { /* a new shape: show nothing */ }
+      model = official;
+      if (official) try { saveMyResults(official, data.def); } catch (e) { /* saving is optional */ }
+    }
+    return !!data;
   }
 
-  // Divisions the user never wants to see (hideDivs) do not count: the site's own table and
-  // everything here are then made from the same new numbers. Saved results and the result card stay official.
+  // ---------- The site's own choices ----------
+  // Its new and its classic view have the same four choices. What is picked there counts here, and the other way round.
+  const CONTROLS = {
+    modern: { level: '.rxa-board-stage-select', div: '.rxa-division-select', cls: '.rxa-class-input', cat: '.rxa-category-input' },
+    classic: { level: '#resultLevel', div: '#divisionLevel', cls: '#classLevel', cat: '#categoryLevel' },
+  };
+  const scope = { level: 0, div: '', cls: '', cat: '' };
+  const seen = {}; // what the site showed last
+  const modern = () => !!$('.rxa');
+  const control = (k) => $(CONTROLS[modern() ? 'modern' : 'classic'][k]);
+  function optionValue(k, o) {
+    if (k === 'level' && modern()) { const st = official.stages.find((x) => String(x.uuid) === o.value); return st ? st.level : 0; }
+    if (k === 'level') return Number(o.value) || 0;
+    if (modern() && k === 'cls' && o.value === 'GM' && !names('cls').includes('GM')) return 'G'; // the new view says GM for both
+    if (modern()) return o.value === 'all' ? '' : o.value;
+    return o.index > 0 ? o.getAttribute('key') || o.text.trim() : '';
+  }
+  function readScope() { // a choice the site does not offer in this place (another tab, an empty Class) stays as it was
+    Object.keys(scope).forEach((k) => {
+      const s = control(k);
+      const o = s && s.options[s.selectedIndex];
+      if (!o) return;
+      const v = optionValue(k, o);
+      if (v !== seen[k]) { seen[k] = v; scope[k] = v; }
+    });
+  }
+  function pick(k, v) {
+    scope[k] = v;
+    const s = control(k);
+    const o = s && [...s.options].find((x) => optionValue(k, x) === v);
+    if (o && !o.selected) {
+      const focus = ui.activeElement;
+      seen[k] = v;
+      o.selected = true;
+      s.dispatchEvent(new Event('change', { bubbles: true }));
+      if (focus && ui.activeElement !== focus) focus.focus({ preventScroll: true }); // the site moves it to its own list
+    }
+    requestSync();
+  }
+
+  // Divisions the user never wants to see (hideDivs) do not count in this panel. The site's own list, saved results
+  // and the result card stay official.
   // A Division stays while it is selected, and when you shot it yourself in this match.
-  let official = null; // the model with the site's own numbers
   let gone = new Set(); // Divisions left out now, by the match's own names
-  let stale = false; // the site's table still shows the numbers from before
   const hideDivs = () => { const names = store.get('hideDivs', []); return Array.isArray(names) ? names : []; };
   function matchDivs() { // [{ div, off: the user wants it gone, mine: you shot it }] of this match; empty = nothing can be left out
     if (!official || official.type !== 'uspsa_p') return [];
@@ -81,71 +118,17 @@ function resultsModule() {
     const add = rest.length === names.length;
     store.set('hideDivs', add ? [...names, div] : rest);
     state.everyDiv = false;
-    if (add && optionKey('#divisionLevel') === div) change('#divisionLevel', 0); // cannot be the only one shown and left out
+    if (add && scope.div === div) pick('div', ''); // cannot be the only one shown and left out
     renderChips();
     requestSync();
   }
-  function hideDivisions(again) { // the new model, or null when nothing changes
-    const selected = optionKey('#divisionLevel');
-    const next = new Set(state.everyDiv ? [] : unwanted().filter((d) => d !== selected));
-    if ([...next].join('|') === [...gone].join('|') && !(again && next.size)) return null;
-    const levels = withoutDivisions(matchDef, source.levels, next) || source.levels;
-    const def = { ...matchDef, match_shooters: matchDef.match_shooters.filter((s) => s && !next.has(String(s.sh_dvp || ''))) };
-    const fresh = next.size ? buildModel(def, null, levels) : official;
-    if (!fresh) return null;
-    if (fresh !== official) fresh.official = official;
-    levels.forEach((l, i) => { if (Array.isArray(l) && Array.isArray(results[i])) results[i].splice(0, results[i].length, ...l); });
+  function hideDivisions() {
+    const next = new Set(state.everyDiv ? [] : unwanted().filter((d) => d !== scope.div));
+    if ([...next].join('|') === [...gone].join('|')) return;
     gone = next;
-    stale = true;
-    return fresh;
-  }
-  const pageScores = () => { try { return typeof scores === 'undefined' ? null : scores; } catch (e) { return null; } };
-  const pageDef = () => { try { return typeof matchDef === 'undefined' ? null : matchDef; } catch (e) { return null; } };
-  /* eslint-enable no-undef */
-
-  const optionKey = (sel) => {
-    const s = $(sel);
-    const o = s && s.selectedIndex > 0 ? s.options[s.selectedIndex] : null;
-    return o ? o.getAttribute('key') || o.text.trim() : '';
-  };
-  const readScope = () => ({ div: optionKey('#divisionLevel'), cls: optionKey('#classLevel'), cat: optionKey('#categoryLevel') });
-  const readLevelNo = () => { const s = $('#resultLevel'); return s ? Number(s.value) || 0 : 0; };
-
-  const linkOf = (tr) => tr.querySelector('a.shooterLink[shooterid]');
-  const idOf = (tr) => { const a = linkOf(tr); return a ? a.getAttribute('shooterid') : ''; };
-
-  // Fallback when the page data is missing or has a new shape: use the visible table only.
-  // Rank, chips, bars and the slider keep working; the Stage tabs explain why they cannot.
-  function modelFromTable(t, level, scope) {
-    const heads = [...t.tHead.rows[0].cells].map((c) => c.textContent.trim());
-    const col = (h) => heads.indexOf(h);
-    const shooters = new Map();
-    const rows = new Map();
-    const hasPct = col('%') !== -1;
-    const lower = !hasPct;
-    const resCol = hasPct ? Math.max(col('Pts'), col('Stg Pts')) : col('Final') !== -1 ? col('Final') : col('Time');
-    api.rows().nodes().toArray().forEach((tr, i) => { // all rows, also those the slider hides
-      if (tr.cells.length !== heads.length) return;
-      const get = (h) => (col(h) === -1 ? '' : tr.cells[col(h)].textContent.trim());
-      const m = tr.cells[0].textContent.trim().match(/^(\d+|DQ)-([\s\S]*)$/);
-      const id = idOf(tr) || `row${i}`;
-      tr.dataset.pspId = id;
-      const res = resCol === -1 ? 0 : toNum(tr.cells[resCol].textContent);
-      const pct = hasPct ? toNum(get('%')) : NaN;
-      const rank = m && m[1] !== 'DQ' ? Number(m[1]) : null;
-      shooters.set(id, {
-        id, name: (m ? m[2] : tr.cells[0].textContent).trim(), mem: get('Mem #') || get('USPSA#'), div: get('Div') || scope.div, cls: get('Class'),
-        cats: get('Cats').split(',').map((x) => x.trim()), pf: get('PF').toUpperCase(), squad: '', dq: !!m && m[1] === 'DQ',
-      });
-      rows.set(id, {
-        id, pctDiv: pct, pctAll: pct, resDiv: res, resAll: res, rankDiv: rank, rankAll: rank, hf: toNum(get('HF')), time: toNum(get('Time')), pts: 0,
-        hits: Object.fromEntries(HIT_COLS.map(([k]) => [k, toNum(get(k) || (k === 'Proc' ? get('P') : ''))])), extra: '', shot: true,
-      });
-    });
-    fillPercents(rows, new Map([...shooters].map(([k, s]) => [k, { ...s, div: '' }])), lower);
-    const all = [];
-    all[level] = rows;
-    return { type: '', sub: '', lower, stages: [], shooters, rows: all, additive: false, cache: new Map() };
+    const levels = withoutDivisions(data.def, data.results, next);
+    model = (levels && buildModel({ ...data.def, match_shooters: data.def.match_shooters.filter((s) => s && !next.has(String(s.sh_dvp || ''))) }, null, levels)) || official;
+    if (model === official) gone = new Set();
   }
 
   // ---------- "I am" ----------
@@ -153,28 +136,27 @@ function resultsModule() {
   const meTest = (s) => isMe(s.name, s.mem);
 
   // ---------- Current view ----------
-  let view = null; // { table, level, scope, ids, all, rows }
-  let api = null; // DataTables API of the current table
-
+  let view = null; // { level, scope, ids: shooters shown, best first }
+  const inRange = (r) => { const p = pctOf(r, scope.div); return p >= state.min - 0.005 && p <= state.max + 0.005; };
   function readView() {
-    const table = $('#mainResultsTable');
-    const $j = jq();
-    if (!table || !table.tHead || !table.tBodies[0] || !$j || !$j.fn.dataTable || !$j.fn.dataTable.isDataTable(table)) return null;
-    api = $j(table).DataTable();
-    const level = readLevelNo();
-    const scope = readScope();
-    const real = readGlobals();
-    if (real) { model = real; fromTable = null; } else if (fromTable !== table) { model = modelFromTable(table, level, scope); fromTable = table; }
-    if (!model.rows[level]) return null;
-    const nodes = api.rows({ search: 'applied' }).nodes().toArray();
-    const shown = nodes.map((tr) => ({ tr, id: tr.dataset.pspId || idOf(tr) })).filter((x) => model.rows[level].has(x.id));
-    return { table, level, scope, shown, ids: shown.map((x) => x.id) };
+    readScope();
+    hideDivisions();
+    const level = model.rows[scope.level] ? scope.level : 0;
+    const place = (r) => (model.shooters.get(r.id).dq ? Infinity : rankOf(r, scope.div) || 1e9);
+    const all = state.min <= 0 && state.max >= 100;
+    const list = [...model.rows[level].values()].filter((r) => {
+      const s = model.shooters.get(r.id);
+      return !s.deleted && inScope(s, scope) && (all || inRange(r));
+    });
+    const by = new Map(list.map((r) => [r.id, place(r)]));
+    const ids = list.map((r) => r.id).sort((a, b) => (by.get(a) === by.get(b) ? 0 : by.get(a) - by.get(b)));
+    return { level, scope: { div: scope.div, cls: scope.cls, cat: scope.cat }, ids };
   }
 
   const rowAt = (id) => model.rows[view.level].get(id);
   const nameOf = (id) => model.shooters.get(id).name;
   const pctNow = (id) => pctOf(rowAt(id), view.scope.div);
-  const narrowed = () => state.min > 0 || state.max < 100 || !!(api && api.search());
+  const narrowed = () => state.min > 0 || state.max < 100;
   const classLabel = (c) => `Class ${c}`;
   const groupName = () => (narrowed() ? 'shooters shown'
     : [view.scope.div, view.scope.cls && classLabel(view.scope.cls), view.scope.cat].filter(Boolean).join(' · ') || 'all shooters');
@@ -186,125 +168,34 @@ function resultsModule() {
     return `100% = ${esc(div || 'overall')}${stage} winner${without}${only ? ` <small>· showing ${esc(only)} only</small>` : ''}`;
   }
 
-  // ---------- % range + exact filters, through the table's own search ----------
-  // The site filters Class by substring ("M" also shows "GM"); this keeps exact matches only.
-  const rowIds = new WeakMap(); // table -> [shooter id by row index]
-  let hooked = false;
-  function hookSearch() {
-    const $j = jq();
-    if (hooked || !$j || !$j.fn.dataTable) return;
-    hooked = true;
-    $j.fn.dataTable.ext.search.push((settings, data, index) => {
-      if (!model || !settings.nTable || settings.nTable.id !== 'mainResultsTable') return true;
-      let ids = rowIds.get(settings.nTable);
-      if (!ids) rowIds.set(settings.nTable, ids = []);
-      if (ids[index] === undefined) { const tr = settings.aoData[index].nTr; ids[index] = tr ? tr.dataset.pspId || idOf(tr) : ''; }
-      const s = model.shooters.get(ids[index]);
-      if (!s) return !(official && official.shooters.has(ids[index])); // left out with its Division; unknown rows are never hidden
-      const cls = optionKey('#classLevel');
-      const cat = optionKey('#categoryLevel');
-      if ((cls && s.cls !== cls) || (cat && !s.cats.includes(cat))) return false;
-      if (state.min <= 0 && state.max >= 100) return true;
-      const row = model.rows[readLevelNo()] && model.rows[readLevelNo()].get(s.id);
-      if (!row) return true;
-      const p = pctOf(row, optionKey('#divisionLevel'));
-      return p >= state.min - 0.005 && p <= state.max + 0.005;
-    });
-  }
-  const redraw = () => { if (api) try { api.draw(); } catch (e) { /* table was replaced */ } };
-
-  // Site bug: after switching Division with a Class picked, its table holds that Class only,
-  // so another Class (or none) shows nobody else. Ask the site to build the table again.
-  const absent = new Set(); // shooters the site leaves out for good
-  let repairing = false;
-  function repairTable() {
-    if (fromTable) return false;
-    const have = new Set(api.rows().nodes().toArray().map(idOf));
-    const missing = [...model.rows[view.level].keys()].filter((id) => !have.has(id) && !absent.has(id) && inScope(model.shooters.get(id), view.scope));
-    if (!missing.length || repairing) {
-      missing.forEach((id) => absent.add(id)); // a new table did not help
-      repairing = false;
-      return false;
-    }
-    repairing = true;
-    newTable();
-    return true;
-  }
-  function newTable() {
-    const typed = api ? api.search() : '';
-    if (typeof window.updateTable === 'function') window.updateTable(); else change('#divisionLevel');
-    const $j = jq();
-    if (!typed || !$j.fn.dataTable.isDataTable('#mainResultsTable')) return;
-    const now = $j('#mainResultsTable').DataTable();
-    if (!now.search()) now.search(typed).draw(); // the new table starts with an empty search box
-  }
-  const change = (sel, index) => {
-    const s = $(sel);
-    if (!s) return;
-    if (index !== undefined) s.selectedIndex = index;
-    s.dispatchEvent(new Event('change', { bubbles: true }));
-  };
-
-  // ---------- Table decoration ----------
-  const PAGE_CSS = `
-tr.psp-me>td{background-color:#fef9c3!important}
-`;
-  function pageStyle(id, css) {
-    let el = document.getElementById(id);
+  // ---------- Your row in the site's own lists ----------
+  // One rule per entry of yours: the site draws its rows again and again, a rule needs no watching.
+  function markMe() {
+    const ids = [...official.shooters.values()].filter(meTest).slice(0, 50).map((s) => CSS.escape(s.id));
+    const css = ids.length ? `${ids.map((id) => `tr[data-shooter="${id}"]>*,tr[data-rx-row-shooter="${id}"]>*`).join(',')}{background-color:rgba(250,204,21,.28)!important}` : '';
+    let el = document.getElementById('psplus-css');
     if (!el) {
       el = document.createElement('style');
-      el.id = id;
+      el.id = 'psplus-css';
       document.head.appendChild(el);
     }
-    if (el.textContent === css) return false;
-    el.textContent = css;
-    return true;
-  }
-
-  function decorate() {
-    const heads = [...view.table.tHead.rows[0].cells].map((c) => c.textContent.trim());
-    const metric = ['%', 'Final', 'Time'].map((h) => heads.indexOf(h)).find((i) => i !== -1);
-    const psbl = heads.indexOf('% psbl');
-    // One custom property per row plus one rule per column: showing or hiding the bars touches no cell
-    const bar = (i, prop, alpha) => (i === undefined || i < 0 ? '' :
-      `.psp-bars #mainResultsTable>tbody>tr>td:nth-child(${i + 1}){background-image:linear-gradient(90deg,rgba(37,99,235,${alpha}) var(${prop},0%),transparent var(${prop},0%))}\n`);
-    pageStyle('psplus-css', PAGE_CSS + bar(metric, '--psp', '.30') + bar(psbl, '--psq', '.14'));
-    ($('#mainResultsDiv') || view.table.parentNode).classList.toggle('psp-bars', !!state.bars);
-
-    view.shown.forEach(({ tr, id }) => {
-      const mark = view.scope.div + '|' + view.level;
-      if (tr.pspMark !== mark) { // the site reuses no rows between tables, so this runs once per row
-        tr.pspMark = mark;
-        tr.style.setProperty('--psp', `${Math.min(100, pctNow(id)).toFixed(2)}%`);
-        if (psbl !== -1) tr.style.setProperty('--psq', `${Math.min(100, toNum(tr.cells[psbl].textContent)).toFixed(2)}%`);
-      }
-      const me = meTest(model.shooters.get(id));
-      if (tr.classList.contains('psp-me') !== me) tr.classList.toggle('psp-me', me);
-    });
-    const wrap = view.table.closest('.dataTables_wrapper'); // the fixed first column is a copy of the rows
-    if (wrap) {
-      wrap.querySelectorAll('.DTFC_Cloned tbody tr').forEach((tr) => {
-        const s = model.shooters.get(tr.dataset.pspId || idOf(tr));
-        tr.classList.toggle('psp-me', !!s && meTest(s));
-      });
-    }
-
-    let css = '';
-    if (state.hideEmpty && view.shown.length) {
-      const data = api.rows({ search: 'applied' }).data().toArray();
-      heads.forEach((h, i) => {
-        if (i === 0 || data.some((r) => String(r[i] == null ? '' : r[i]).trim() !== '')) return;
-        css += ['#mainResultsTable', '#mainResultsDiv .dataTables_scrollHead table:not(.DTFC_Cloned)']
-          .map((t) => `${t} tr>:nth-child(${i + 1})`).join(',') + '{display:none!important}\n';
-      });
-    }
-    if (pageStyle('psplus-hide', css)) setTimeout(() => window.dispatchEvent(new Event('resize')), 60); // let DataTables re-measure
+    if (el.textContent !== css) el.textContent = css;
   }
 
   // ---------- Panel ----------
   let host = null;
   let ui = null;
   const el = (id) => ui.getElementById(id);
+
+  // Right above the site's list of shooters. Its other tabs and the page of a single shooter have no such list.
+  function place() {
+    if (modern()) {
+      const tab = $('.rxa-viewtab.is-selected');
+      return { before: $('.rxa>.rxa-stage'), show: !tab || tab.dataset.view === 'leaderboard' };
+    }
+    const div = $('#mainResultsDiv');
+    return { before: div, show: !!div && div.style.display !== 'none' };
+  }
 
   function buildPanel() {
     if (!host) {
@@ -316,14 +207,12 @@ tr.psp-me>td{background-color:#fef9c3!important}
         <div class="bar">
           <span class="brand">PS+</span><span class="type" id="type"></span>
           <label class="iam">I am <input type="text" id="me" placeholder="Name or Mem #" autocomplete="off" spellcheck="false"></label>
-          <label><input type="checkbox" id="bars"> Data bars</label>
-          <label><input type="checkbox" id="hide"> Hide empty cols</label>
-          <span class="range" id="range" role="group" aria-label="Show only this % range" title="Drag the handles to filter by %. Example: drag the right end to 85 to hide anyone above 85%.">% <span class="trk"><i class="fill"></i><b class="th lo" data-h="min" tabindex="0" role="slider" aria-label="Lowest % shown" aria-valuemin="0"></b><b class="th hi" data-h="max" tabindex="0" role="slider" aria-label="Highest % shown" aria-valuemax="100"></b></span><span class="val"></span></span>
+          <span class="range" id="range" role="group" aria-label="Show only this % range" title="Drag the handles to filter this panel by %. Example: drag the right end to 85 to hide anyone above 85%.">% <span class="trk"><i class="fill"></i><b class="th lo" data-h="min" tabindex="0" role="slider" aria-label="Lowest % shown" aria-valuemin="0"></b><b class="th hi" data-h="max" tabindex="0" role="slider" aria-label="Highest % shown" aria-valuemax="100"></b></span><span class="val"></span></span>
           <span class="end"><button type="button" class="btn" id="reset" title="Reset the % range, Division, Class, Start Stage, trend pick and What if edits">Reset</button>
           <button type="button" class="btn" id="toggle" aria-controls="charts"></button></span>
           <i class="br"></i>
-          <span class="chips" id="picks"><span class="chips" id="divs"><button type="button" class="chip dd" id="only" data-drawer="div" aria-controls="div" aria-expanded="false" title="Show only one Division"></button><button type="button" class="chip dd" id="leave" data-drawer="out" aria-controls="out" aria-expanded="false" title="Choose Divisions you do not want to see" hidden>Leave out</button></span><span class="chips" id="cls" role="group" aria-label="Class"></span></span>
-          <span class="chips" id="gone" hidden><button type="button" class="chip" data-act="gone" title="These Divisions are hidden and do not count, so places and % of the whole field are not the official ones. Click to switch."></button></span>
+          <span class="chips" id="picks"><select id="level" aria-label="Match or Stage"></select><span class="chips" id="divs"><button type="button" class="chip dd" id="only" data-drawer="div" aria-controls="div" aria-expanded="false" title="Show only one Division"></button><button type="button" class="chip dd" id="leave" data-drawer="out" aria-controls="out" aria-expanded="false" title="Choose Divisions you do not want to see" hidden>Leave out</button></span><span class="chips" id="cls" role="group" aria-label="Class"></span></span>
+          <span class="chips" id="gone" hidden><button type="button" class="chip" data-act="gone" title="These Divisions do not count in this panel, so places and % of the whole field are not the official ones. The list of the site stays official. Click to switch."></button></span>
           <span class="chips drawer" id="div" role="group" aria-label="Show only one Division" hidden></span>
           <span class="chips drawer" id="out" role="group" aria-label="Leave out Divisions" hidden></span>
         </div>
@@ -332,16 +221,13 @@ tr.psp-me>td{background-color:#fef9c3!important}
           <div id="body" role="tabpanel"></div>
         </div></section>`;
       el('me').value = state.me;
-      el('bars').checked = !!state.bars;
-      el('hide').checked = !!state.hideEmpty;
       wirePanel();
       wireSlider();
     }
-    const div = $('#mainResultsDiv');
-    const anchor = div || view.table.closest('.dataTables_wrapper') || view.table;
-    if (host.nextSibling !== anchor) anchor.parentNode.insertBefore(host, anchor);
-    // The site hides this block while it shows a single shooter
-    host.style.display = div && div.style.display === 'none' ? 'none' : '';
+    const at = place();
+    if (host.nextElementSibling !== at.before) at.before.before(host);
+    const display = at.show ? '' : 'none';
+    if (host.style.display !== display) host.style.display = display;
   }
 
   function wirePanel() {
@@ -349,24 +235,22 @@ tr.psp-me>td{background-color:#fef9c3!important}
       state.me = el('me').value;
       store.set('me', state.me);
       isMe = meMatcher(state.me);
-      decorate();
+      markMe();
       renderChips();
       renderTab();
       requestSync(); // your own Division is never left out
     }, 120));
-    el('bars').addEventListener('change', (e) => { state.bars = e.target.checked; store.set('bars', state.bars); decorate(); });
-    el('hide').addEventListener('change', (e) => { state.hideEmpty = e.target.checked; store.set('hideEmpty', state.hideEmpty); decorate(); });
+    el('level').addEventListener('change', (e) => pick('level', Number(e.target.value)));
     el('reset').addEventListener('click', resetAll);
     el('toggle').addEventListener('click', () => { state.hideCharts = !state.hideCharts; store.set('hideCharts', state.hideCharts); renderTab(); });
     ui.addEventListener('click', (e) => {
       const b = e.target.closest('[data-tab],[data-opt],[data-act],[data-id],[data-out],[data-drawer]');
       if (!b) return;
       if (b.dataset.tab) openTab(b.dataset.tab);
-      else if (b.dataset.opt) {
-        const s = $(b.dataset.sel);
-        const i = Number(b.dataset.opt);
-        change(b.dataset.sel, i !== 0 && s.selectedIndex === i ? 0 : i); // the active chip clears itself
-        if (b.dataset.sel === '#divisionLevel') closeDrawer();
+      else if (b.dataset.opt !== undefined) {
+        const k = b.dataset.key;
+        pick(k, scope[k] === b.dataset.opt ? '' : b.dataset.opt); // the active chip clears itself
+        if (k === 'div') closeDrawer();
       } else if (b.dataset.act === 'more') { state.showAll = !state.showAll; renderTab(); }
       else if (b.dataset.out) pickDiv(b.dataset.out);
       else if (b.dataset.drawer) { drawer = drawer === b.dataset.drawer ? '' : b.dataset.drawer; renderChips(); requestSync(); }
@@ -409,9 +293,7 @@ tr.psp-me>td{background-color:#fef9c3!important}
     drawer = '';
     state.wi = { who: null, level: null, edits: {} };
     showRange();
-    if (api && api.search()) api.search('');
-    const picked = ['#classLevel', '#categoryLevel', '#divisionLevel'].filter((q) => $(q) && $(q).selectedIndex > 0);
-    if (picked.length) picked.forEach((q) => change(q, 0)); else redraw();
+    ['cls', 'cat', 'div'].forEach((k) => pick(k, ''));
     lastKey = '';
     requestSync();
   }
@@ -464,10 +346,10 @@ tr.psp-me>td{background-color:#fef9c3!important}
       }
       move(drag, v);
     });
-    const end = () => { if (drag) { drag = null; redraw(); } };
+    const end = () => { if (drag) { drag = null; requestSync(); } };
     trk.addEventListener('pointerup', end);
     trk.addEventListener('pointercancel', end);
-    const redrawSoon = debounce(redraw, 80);
+    const redrawSoon = debounce(requestSync, 80);
     trk.addEventListener('keydown', (e) => {
       const h = e.target.dataset.h;
       const step = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1, PageDown: -10, PageUp: 10, Home: -100, End: 100 }[e.key];
@@ -480,32 +362,16 @@ tr.psp-me>td{background-color:#fef9c3!important}
   }
 
   // ---------- Match type + chips ----------
-  let typeLabel = null;
-  function matchType() { // small label next to the title, e.g. "USPSA 2026-10-04"
-    if (typeLabel) return typeLabel;
-    const texts = [...document.querySelectorAll('.panel-heading small')].map((e) => e.textContent);
-    const t = texts.find((x) => /\d{4}-\d{2}-\d{2}/.test(x)) || '';
-    typeLabel = t.replace(/\d{4}-\d{2}-\d{2}/g, '').replace(/\s+/g, ' ').trim().toUpperCase();
-    return typeLabel;
-  }
+  const matchType = () => { const e = $('.results-masthead__meta>*'); return e ? e.textContent.trim().toUpperCase() : ''; }; // e.g. "USPSA"
 
-  // The match's own Class order, weakest first; some clubs store it the other way round. The site sorts its copy by name, so read the page source, once.
+  // The match's own Class order, weakest first; some clubs store it the other way round
   let matchClasses;
   function classOrder() {
     if (matchClasses !== undefined) return matchClasses;
-    matchClasses = null;
-    for (const sc of document.scripts) {
-      const m = sc.textContent.length > 500 && sc.textContent.match(/match_cls\\?":\s*(\[[^\]]*\])/);
-      if (m) {
-        try {
-          matchClasses = JSON.parse(m[1].replace(/\\"/g, '"')).map(normClass);
-          const levels = matchClasses.map(classLevel).filter(Boolean); // U and X say nothing about the direction
-          const sorted = (up) => levels.every((l, i) => !i || (up ? l >= levels[i - 1] : l <= levels[i - 1]));
-          if (!sorted(true)) { if (sorted(false)) matchClasses.reverse(); else matchClasses = null; } // no order at all: use the built-in one
-        } catch (e) { /* use the built-in order */ }
-        break;
-      }
-    }
+    matchClasses = Array.isArray(data.def.match_cls) ? data.def.match_cls.map(normClass) : [];
+    const levels = matchClasses.map(classLevel).filter(Boolean); // U and X say nothing about the direction
+    const sorted = (up) => levels.every((l, i) => !i || (up ? l >= levels[i - 1] : l <= levels[i - 1]));
+    if (!sorted(true)) { if (sorted(false)) matchClasses.reverse(); else matchClasses = null; } // no order at all: use the built-in one
     return matchClasses;
   }
   function classSort(name) { // strongest first, then U, X last
@@ -515,6 +381,20 @@ tr.psp-me>td{background-color:#fef9c3!important}
     const own = classOrder();
     const i = own ? own.lastIndexOf(k) : -1;
     return i !== -1 ? own.length - i : 500 + classRank(k);
+  }
+
+  // Division and Class names of this match, only those somebody shot
+  let choices = null;
+  function names(k) {
+    if (!choices) {
+      const of = (key) => [...new Set([...official.rows[0].keys()].map((id) => official.shooters.get(id)).filter((s) => !s.deleted).map((s) => s[key]))].filter(Boolean);
+      choices = { div: of('div'), cls: of('cls').sort((a, b) => classSort(a) - classSort(b)) };
+    }
+    if (k === 'cls') return choices.cls;
+    const s = control('div'); // Division in the order of the site
+    const site = s ? [...s.options].map((o) => optionValue('div', o)) : [];
+    const at = (d) => { const i = site.indexOf(d); return i === -1 ? 999 : i; };
+    return choices.div.sort((a, b) => at(a) - at(b));
   }
 
   // Chooser for the Divisions to leave out. The Android app has this choice on its own page and says so with psPlusDivs.
@@ -528,9 +408,8 @@ tr.psp-me>td{background-color:#fef9c3!important}
     if (b) b.focus();
   }
   function renderChooser() {
-    const s = $('#divisionLevel');
-    const site = s ? [...s.options].map((o) => o.getAttribute('key') || o.text.trim()) : [];
-    const all = window.psPlusDivs ? [] : matchDivs().sort((a, b) => site.indexOf(a.div) - site.indexOf(b.div)); // site order
+    const order = names('div');
+    const all = window.psPlusDivs ? [] : matchDivs().sort((a, b) => order.indexOf(a.div) - order.indexOf(b.div));
     el('leave').hidden = all.length < 2;
     el('leave').setAttribute('aria-expanded', drawer === 'out');
     const box = el('out');
@@ -538,9 +417,9 @@ tr.psp-me>td{background-color:#fef9c3!important}
     if (box.hidden) { box.innerHTML = ''; return; }
     const left = all.filter((d) => !d.off || d.mine);
     const focus = ui.activeElement && ui.activeElement.dataset.out;
-    const only = optionKey('#divisionLevel');
+    const only = scope.div;
     const info = all.every((d) => d.off) && !unwanted().length ? 'All Divisions of this match are on your list, so nothing is left out here. Switch off the ones you want to see.'
-      : only ? `Now only ${esc(only)} is shown, so this starts with All Div` : 'Hidden and not counted, in every match scored by hit factor';
+      : only ? `Now only ${esc(only)} is shown, so this starts with All Div` : 'Not counted in this panel, in every match scored by hit factor. The list of the site stays official';
     box.innerHTML = '<span>Leave out</span>' + all.map((d) => {
       const why = d.mine ? 'You shot this Division, so it stays' : left.length === 1 && left[0] === d ? 'One Division has to stay' : '';
       const on = d.off && !d.mine;
@@ -554,40 +433,44 @@ tr.psp-me>td{background-color:#fef9c3!important}
     const badge = el('type');
     if (badge.textContent !== matchType()) badge.textContent = matchType();
     const off = unwanted();
-    el('gone').hidden = !off.length || !!optionKey('#divisionLevel'); // nothing to switch inside one Division
+    el('gone').hidden = !off.length || !!scope.div; // nothing to switch inside one Division
     const b = el('gone').firstElementChild;
     b.textContent = `Without ${off.join(', ')}`;
     b.classList.toggle('on', !state.everyDiv);
     b.setAttribute('aria-pressed', !state.everyDiv);
-    [['div', '#divisionLevel', 'Division', 'All Div'], ['cls', '#classLevel', 'Class', 'All Class']].forEach(([id, sel, label, all]) => {
-      const box = el(id);
-      const s = $(sel);
-      const names = s ? [...s.options].map((o) => o.text.trim()) : [];
-      const left = names.map((_, i) => i).filter((i) => id !== 'div' || !i || !gone.has(s.options[i].getAttribute('key') || names[i]));
-      box.hidden = left.length < 2 || (id === 'div' && drawer !== 'div');
-      if (id === 'div') {
-        const at = s ? s.selectedIndex : 0;
-        el('only').hidden = left.length < 2;
-        el('only').textContent = `Division: ${at > 0 ? names[at] : 'All'}`;
-        el('only').classList.toggle('on', at > 0);
+    // The new view has its own Division buttons right above, on a phone its own list: no second one
+    const twice = modern() && [$('.rxa-division-pills'), control('div')].some((e) => e && e.offsetWidth > 0);
+    if (twice && drawer === 'div') drawer = '';
+    [['div', 'All Div'], ['cls', 'All Class']].forEach(([k, all]) => {
+      const box = el(k);
+      const list = names(k).filter((n) => k !== 'div' || !gone.has(n));
+      const few = list.length < 2 && !scope[k];
+      box.hidden = few || (k === 'div' && drawer !== 'div');
+      if (k === 'div') {
+        el('only').hidden = few || twice;
+        el('only').textContent = `Division: ${scope.div || 'All'}`;
+        el('only').classList.toggle('on', !!scope.div);
         el('only').setAttribute('aria-expanded', drawer === 'div');
       }
-      const sig = left.map((i) => names[i]).join('\n');
+      const sig = list.join('\n');
       if (box.pspSig !== sig) {
         box.pspSig = sig;
-        const order = left;
-        if (id === 'cls') order.sort((a, b) => (a === 0 ? -1 : b === 0 ? 1 : classSort(names[a]) - classSort(names[b])));
-        box.innerHTML = `<span>${id === 'div' ? 'Show only' : label}</span>` + order.map((i) => {
-          const tip = id === 'cls' && i ? CLASS_TIPS[normClass(names[i])] : '';
-          return `<button type="button" class="chip" data-sel="${sel}" data-opt="${i}"${tip ? ` title="${tip}"` : ''}>${i ? esc(names[i]) : all}</button>`;
+        box.innerHTML = `<span>${k === 'div' ? 'Show only' : 'Class'}</span>` + ['', ...list].map((n) => {
+          const tip = k === 'cls' && CLASS_TIPS[normClass(n)];
+          return `<button type="button" class="chip" data-key="${k}" data-opt="${esc(n)}"${tip ? ` title="${tip}"` : ''}>${esc(n) || all}</button>`;
         }).join('');
       }
       box.querySelectorAll('.chip').forEach((c) => {
-        const on = Number(c.dataset.opt) === s.selectedIndex;
+        const on = c.dataset.opt === scope[k];
         c.classList.toggle('on', on);
         c.setAttribute('aria-pressed', on);
       });
     });
+    // The new view has its Stage list below this panel, so there is one here, too
+    const lv = el('level');
+    lv.hidden = !modern() || official.stages.length < 2;
+    if (!lv.options.length) lv.innerHTML = '<option value="0">Match</option>' + official.stages.map((st) => `<option value="${st.level}">${esc(stageTitle(st))}</option>`).join('');
+    lv.value = String(view.level);
   }
 
   // ---------- Tabs ----------
@@ -674,7 +557,7 @@ tr.psp-me>td{background-color:#fef9c3!important}
   // Picked by hand > the squad's real order (score time stamps) > squadding page > Stage number
   function stagesFor(id) {
     const s = id && model.shooters.get(id);
-    const order = s ? squadOrder(official || model, pageScores(), s.squad) : null;
+    const order = s ? squadOrder(official, data.scores, s.squad) : null;
     let start = state.start;
     let from = '';
     if (start === null && order) from = s && meTest(s) ? 'your squad’s real order' : `squad ${s.squad}’s real order`;
@@ -867,7 +750,7 @@ tr.psp-me>td{background-color:#fef9c3!important}
     const key = (color, dash, text) => `<span><svg viewBox="0 0 24 8" aria-hidden="true"><path d="M0 4H24" stroke="${color}" stroke-width="2"${dash ? ' stroke-dasharray="5 4"' : ''}/></svg>${esc(text)}</span>`;
     const places = rankStory(model, id, view.scope, list);
     const width = Math.max(300, Math.min(760, el('body').clientWidth || 760));
-    card = cardData(official || model, pageDef(), id);
+    card = cardData(official, data.def, id);
     const cardButton = card ? `<button type="button" class="btn${state.card ? ' on' : ''}" id="card-open" data-act="card" aria-expanded="${state.card}" title="This result as a picture">Result card</button>` : '';
     return `<div class="ctl"><label>Shooter <select id="who">${opts}</select></label>${picker}<span>${info}</span>${cardButton}</div>${cardHtml()}
       <div class="legend">${key('#1d4ed8', false, s.name)}${key('#6b7280', true, `Average of ${groupName()}`)}</div>
@@ -978,40 +861,33 @@ tr.psp-me>td{background-color:#fef9c3!important}
   }
 
   // ---------- Sync ----------
-  // Every table change ends in a DataTables draw, so one listener replaces watching the whole page.
+  // Both views draw their list again after every choice, so one observer sees them all.
   let queued = false;
   let lastKey = '';
   function requestSync() {
     if (queued) return;
     queued = true;
-    queueMicrotask(() => { queued = false; sync(); }); // several draws in one task become one update
+    queueMicrotask(() => { queued = false; sync(); }); // several changes in one task become one update
   }
   function sync() {
-    const v = readView();
-    if (!v) return;
-    view = v;
-    hookSearch();
+    if (!readData() || !place().before) return false;
+    view = readView();
     buildPanel();
-    if (stale) { stale = false; newTable(); requestSync(); return; }
-    if (repairTable()) { requestSync(); return; }
-    decorate();
-    const key = [v.level, v.scope.div, v.scope.cls, v.scope.cat, state.min, state.max, [...gone].join(), state.everyDiv, hideDivs().join(), v.ids.join()].join('|');
-    if (key === lastKey) return;
+    const key = [view.level, ...Object.values(view.scope), state.min, state.max, [...gone].join(), state.everyDiv, hideDivs().join(), modern(), view.ids.length].join('|');
+    if (key === lastKey) return true;
     lastKey = key;
     renderChips();
     renderTab();
+    return true;
   }
 
   let tries = 0;
   (function start() {
-    hookSearch();
-    const ready = readView();
-    if (!ready) { if (tries++ < 150) setTimeout(start, 200); return; } // results load after the page
-    jq()(document).on('draw.dt.psplus', (e) => { if (e.target.id === 'mainResultsTable') requestSync(); });
-    const div = $('#mainResultsDiv');
-    if (div) new MutationObserver(requestSync).observe(div, { childList: true, attributes: true, attributeFilter: ['style'] });
+    if (!sync()) { if (tries++ < 150) setTimeout(start, 200); return; } // the site builds its view after the page
+    markMe();
+    new MutationObserver(requestSync).observe($('#resultsBaseHolder') || document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['style'] });
+    document.addEventListener('change', requestSync);
     window.addEventListener('storage', (e) => { if (e.key === 'psplus_hideDivs') requestSync(); }); // chosen in another tab
-    sync();
     let width = 0;
     const resized = debounce(() => { if (state.tab === 'trend' && !state.hideCharts) renderTab(); }, 150);
     new ResizeObserver(([e]) => { const w = Math.round(e.contentRect.width); if (w && w !== width) { width = w; resized(); } }).observe(host);

@@ -9,7 +9,7 @@ The owner writes Chinese. Answer in Chinese, in short sentences, with technical 
 ## Commands
 - `npm install`, then `npx playwright install chromium` (optional: without it the tests use the Edge or Chrome on this computer)
 - `npm run build` – header + `src/*.js` in one function; the version comes from `package.json`
-- `npm test` – builds, then runs all tests (Node test runner, real browser on a local copy of the site, about 1 to 2 minutes)
+- `npm test` – builds, then runs all tests (Node test runner, real browser on an imitation of the site, about 1 to 2 minutes)
 - `npm run serve` – local copy of the site on http://127.0.0.1:8099, e.g. `/results/all/uspsa-80-6`, `/dashboard`, `/demo-match/squadding`, `/demo-match/shooter/abc`
 
 ## Layout
@@ -46,12 +46,13 @@ Modules are plain declarations joined into one scope: no imports, no exports, no
 - Save only the account holder's own results. No profiles of other shooters across matches.
 - Everything from the page goes through `esc()` before it becomes HTML. Fixtures use invented names only: this repo is public.
 - The numbers must match the site: 100% = winner of the Division (or of the whole field); a Class or Category filter hides rows but never changes %. What if starts from the official result.
-  One exception, wanted by the owner: Divisions in `hideDivs` do not count (`withoutDivisions()`); the panel says so and one click brings the official numbers back. Saved results and the result card always stay official.
+  One exception, wanted by the owner: Divisions in `hideDivs` do not count (`withoutDivisions()`); the panel says so and one click brings the official numbers back. Only the panel leaves them out: the site's own list, saved results and the result card always stay official.
 - An unknown match type must fail quietly: show nothing rather than a wrong number.
 
 ## Design taste
 Compact, readable at a glance, answers in place without opening anything, columns lined up. Division in site order, Class strongest first.
 Removed before because it was clutter, do not bring back: Division × Class matrix, "My Div / My Class" selector, an icon on every row for the calendar.
+Removed with the redesign of the site (December 2026): data bars and hiding empty columns.
 Turned down: checking posted scores for errors (scores are uploaded after the match), squad time clash warnings, comparing two guns.
 
 ## Releasing
@@ -67,7 +68,7 @@ In Tampermonkey, allow file access for the extension, switch the Greasy Fork cop
 Open pages like a normal visitor, look only, change nothing.
 
 ## Known limits and next ideas
-- Phones: results pages are fine; on the Dashboard the squad time ends off-screen after long match names, and the filter area on results pages takes almost half a screen. Phone layout is done in the Android app (repo `psplus-android`, `mobile.js`), not here.
+- Phones: results pages are fine; the Dashboard needs sideways scrolling. Phone layout is done in the Android app (repo `psplus-android`, `mobile.js`), not here.
 - iPhone and a real phone were never tested, nor Firefox and Safari.
 - Saved results and calendar marks do not sync between devices (Backup / Restore for results).
 - The `.ics` file was never really imported into any calendar. Only its content and the button flow are tested.

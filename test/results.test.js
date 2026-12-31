@@ -4,20 +4,21 @@ const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('path');
 const { launch } = require('./harness');
+const { getMatch } = require('./server');
 const script = path.resolve(process.env.SCRIPT || path.join(__dirname, '../practiscore-plus.user.js'));
 let h;
 before(async () => { h = await launch(); });
 after(() => h.close());
 const open = async (spec, storage = {}, extra = {}) => { const t = await h.open('/results/all/' + spec, { script, storage, ...extra }); await t.panelReady(); return t; };
-const scopeIds = (t) => t.page.evaluate(() => { // the truth, straight from the page data
-  const k = (s) => { const e = document.querySelector(s); return e.selectedIndex ? e.selectedOptions[0].getAttribute('key') : ''; };
-  const [d, c] = [k('#divisionLevel'), k('#classLevel')];
-  return matchDef.match_shooters.filter((s) => (!d || s.sh_dvp === d) && (!c || s.sh_grd === c)
-    && (s.sh_dq || results[+document.querySelector('#resultLevel').value].some((r) => r.shooterId === s.sh_uid))).map((s) => s.sh_uid).sort();
-});
-const tableIds = async (t) => (await t.table()).map((r) => r.id).sort();
+const same = async (t, msg) => { // the panel lists the same people, places and % as the site; DQs come after them
+  const mine = (await t.panel()).filter((x) => x.rank !== 'DQ');
+  const site = await t.table();
+  assert.deepEqual(mine.map((x) => [x.rank, x.name.replace(/\s+/g, ' ')]), site.map((x) => [x.Rank, x.Name.replace(/\s+/g, ' ').trim()]), msg);
+  mine.forEach((x, i) => { const p = x.pct.match(/([\d.]+)%/)[1]; assert.ok(Math.abs(p - site[i]['%']) < 0.051, `${msg} ${x.name}: ${p} vs ${site[i]['%']}`); });
+};
+const VIEWS = [['new view', ''], ['classic view', '?resultsExperience=1']];
 
-for (const spec of ['uspsa-80-6', 'hf-40-4', 'idpa-40-5', 'timeplus-40-5', 'scsa-40-5', 'uspsa-40-5-let']) {
+for (const spec of ['uspsa-80-6', 'hf-40-4', 'idpa-40-5', 'timeplus-40-5', 'scsa-40-5']) {
   test(`${spec}: every tab renders, Stage tabs need no page loads`, async () => {
     const t = await open(spec);
     for (const tab of ['rank', 'heat', 'trend', 'whatif']) {
@@ -33,22 +34,76 @@ for (const spec of ['uspsa-80-6', 'hf-40-4', 'idpa-40-5', 'timeplus-40-5', 'scsa
   });
 }
 
-test('panel numbers equal the site table, Match and Stage, with and without Division', async () => {
-  const t = await open('uspsa-80-6');
-  for (const [level, div] of [[0, 0], [0, 1], [3, 1], [3, 0]]) {
-    await t.choose('#resultLevel', level); await t.idle(50); await t.choose('#divisionLevel', div); await t.idle(100);
-    if (await t.text('#more') === `Show all ${(await t.table()).length}`) await t.click('#more');
-    const site = (await t.table()).map((r) => [r.label.split('-')[0], r.cells['%'].replace('%', '')]);
-    const mine = await t.shadow((r) => [...r.querySelectorAll('.row')].map((x) => [x.querySelector('.r').textContent, x.querySelector('.pb b').textContent.replace('%', '')]));
-    site.forEach(([rank, pct], i) => { assert.equal(mine[i][0], rank); if (rank !== 'DQ') assert.ok(Math.abs(mine[i][1] - pct) < 0.006, `${rank}: ${mine[i][1]} vs ${pct}`); });
+for (const [label, query] of VIEWS) {
+  test(`${label}: the panel follows every choice on the site, with the same places and %`, async () => {
+    const t = await open('uspsa-80-6' + query);
+    await same(t, 'all');
+    for (const [k, v] of [['div', 1], ['level', 3], ['div', 0], ['cls', 'M'], ['level', 0], ['cls', 'GM'], ['div', 2], ['cls', 0], ['div', 0], ['cat', 'Senior'], ['cat', 0]]) { await t.site(k, v); await same(t, `${k} ${v}`); }
+    assert.equal(await t.page.evaluate(() => document.querySelectorAll('#psplus').length), 1);
+    assert.deepEqual(t.errors, []);
+    await t.close();
+  });
+
+  test(`${label}: Class and Division picked in the panel are picked on the site`, async () => {
+    const t = await open('uspsa-80-6' + query);
+    for (const c of ['M', 'GM', 'C', 'A']) {
+      await t.click(`#cls .chip:text-is("${c}")`); await t.idle(60);
+      assert.deepEqual([...new Set((await t.table()).map((x) => x.Class))], [c]);
+      assert.deepEqual(await t.texts('#cls .chip.on'), [c]);
+      await same(t, c);
+    }
+    if (query) { await t.click('#only'); await t.click('#div .chip:text-is("PCC")'); await t.idle(60); assert.ok((await t.table()).every((x) => x.Div === 'PCC')); assert.equal(await t.text('#only'), 'Division: PCC'); }
+    else { await (await t.locator('#level')).focus(); await (await t.locator('#level')).selectOption('2'); await t.idle(60); await same(t, 'Stage 2'); assert.match(await t.text('#scope'), /Stage winner/); assert.equal(await t.shadow((r) => r.activeElement && r.activeElement.id), 'level', 'the site does not take the focus away'); }
+    await t.click('#cls .chip.on'); await t.idle(60); await same(t, 'Class off');
+    await t.click('#reset'); await t.idle(100);
+    if (!query) await t.site('level', 0);
+    assert.equal((await t.table()).length, 78);
+    await same(t, 'Reset');
+    assert.deepEqual(t.errors, []);
+    await t.close();
+  });
+}
+
+test('a match that stores Grandmasters as G: the new view of the site calls them GM', async () => {
+  for (const [, query] of VIEWS) {
+    const t = await open('uspsa-80-6' + query, {}, { patch: (c) => { c.matchDefinition.match_cls = c.matchDefinition.match_cls.map((x) => (x === 'GM' ? 'G' : x)); c.matchDefinition.match_shooters.forEach((s) => { if (s.sh_grd === 'GM') s.sh_grd = 'G'; }); } });
+    await t.click('#cls .chip:text-is("G")'); await t.idle(60);
+    assert.ok((await t.table()).length < 20); await same(t, 'picked here');
+    await t.site('cls', 0); await same(t, 'off'); await t.site('cls', query ? 'G' : 'GM'); await same(t, 'picked there');
+    assert.deepEqual(await t.texts('#cls .chip.on'), ['G']);
+    await t.close();
   }
+});
+
+test('new view: no second Division list, hidden on the other tabs of the site, back with the same choices', async () => {
+  const t = await open('uspsa-80-6');
+  const shown = () => t.page.evaluate(() => { const h = document.querySelector('#psplus'); return [getComputedStyle(h).display, h.nextElementSibling.className]; });
+  assert.deepEqual(await shown(), ['block', 'rxa-stage']);
+  assert.equal(await t.shadow((r) => r.getElementById('only').hidden), true);
+  await t.page.addStyleTag({ content: '.rxa-division-pills{display:none}' }); // a phone: the site shows its list instead
+  await t.site('cls', 1); await t.idle(60); assert.equal(await t.shadow((r) => r.getElementById('only').hidden), true); await t.site('cls', 0); await t.idle(60);
+  await t.page.addStyleTag({ content: '.rxa-division-pills{display:block!important}' });
+  await t.page.click('.rxa-pill[data-division="PCC"]'); await t.idle(60); await same(t, 'pill');
+  await t.page.click('[data-view=heatmap]'); await t.idle(60); assert.equal((await shown())[0], 'none');
+  await t.page.click('[data-view=leaderboard]'); await t.idle(60); assert.equal((await shown())[0], 'block'); await same(t, 'back');
   await t.close();
+});
+
+test('a page without its data, or with data of an unknown shape, shows nothing', async () => {
+  for (const patch of [(c) => { c.results = null; c.useLocalStorage = true; }, (c) => { delete c.matchDefinition; }, (c) => { c.results = { a: 1 }; }]) {
+    const t = await h.open('/results/all/uspsa-40-5', { script, patch: patch, init: 'window.__noSite = true' });
+    await t.idle(600);
+    assert.equal(await t.page.evaluate(() => !!document.querySelector('#psplus')), false);
+    assert.deepEqual(t.errors.filter((e) => /userscript/.test(e)), []);
+    await t.close();
+  }
 });
 
 test('heat map numbers equal the official Stage %', async () => {
   const t = await open('uspsa-80-6', { tab: 'heat' });
-  await t.choose('#divisionLevel', 1); await t.idle(100);
+  await t.site('div', 1);
   const bad = await t.page.evaluate(() => {
+    const { matchDefinition: matchDef, results } = JSON.parse(document.getElementById('results-runtime-config').textContent);
     const r = document.querySelector('#psplus').shadowRoot;
     const lv = [...r.querySelectorAll('thead th')].slice(1, -1).map((x) => +x.textContent.slice(1));
     const nums = matchDef.match_stages.filter((s) => !s.stage_deleted).map((s) => +s.stage_number);
@@ -67,49 +122,10 @@ test('heat map numbers equal the official Stage %', async () => {
   await t.close();
 });
 
-test('Class M shows M only (the site also shows GM)', async () => {
-  const t = await open('uspsa-80-6');
-  await t.click('#cls .chip:text-is("M")'); await t.idle(100);
-  assert.deepEqual([...new Set((await t.table()).map((r) => r.cells.Class))], ['M']);
-  assert.equal(await t.shadow((r) => r.querySelector('#cls .chip.on').textContent), 'M');
-  await t.click('#cls .chip.on'); await t.idle(100);
-  assert.equal((await t.table()).length, 80);
-  await t.close();
-});
-
-test('site bug repaired: Class C → Division → clear Class brings everybody back', async () => {
-  const t = await open('uspsa-80-6');
-  await t.click('#cls .chip:text-is("C")'); await t.click('#only'); await t.click('#div .chip:nth-of-type(2)'); await t.idle(100);
-  assert.deepEqual(await tableIds(t), await scopeIds(t));
-  await t.click('#cls .chip.on'); await t.idle(200);
-  assert.deepEqual(await tableIds(t), await scopeIds(t));
-  assert.ok(new Set((await t.table()).map((r) => r.cells.Class)).size > 1);
-  await t.close();
-});
-
-test('switching straight from Class to Class after a Division, and from a q_class URL', async () => {
-  const t = await open('uspsa-80-6');
-  await t.click('#cls .chip:text-is("C")'); await t.click('#only'); await t.click('#div .chip:nth-of-type(2)');
-  for (const c of ['M', 'GM', 'B', 'A', 'C']) { await t.click(`#cls .chip:text-is("${c}")`); await t.idle(80); assert.deepEqual(await tableIds(t), await scopeIds(t), c); }
-  await t.close();
-  const u = await open('uspsa-80-6?q_class=3');
-  for (const c of ['GM', 'M', 'D']) { await u.click(`#cls .chip:text-is("${c}")`); await u.idle(80); const ids = await tableIds(u); assert.ok(ids.length, c); assert.deepEqual(ids, await scopeIds(u), c); }
-  await u.close();
-});
-
 test('Category matches exactly (Senior is not Super Senior)', async () => {
   const t = await open('uspsa-300-12');
-  await t.choose('#categoryLevel', 'Senior'); await t.idle(100);
-  const cats = (await t.table()).map((r) => r.cells.Cats.split(',').map((x) => x.trim()));
-  assert.ok(cats.length && cats.every((c) => c.includes('Senior')));
-  await t.close();
-});
-
-test('page data that changes later is picked up', async () => {
-  const t = await open('uspsa-80-6');
-  await t.page.evaluate(() => { results = JSON.parse(JSON.stringify(results)); results[0].forEach((r) => { r.percent = '50.00'; }); });
-  await t.choose('#divisionLevel', 1); await t.idle(100);
-  assert.equal(await t.text('.row .pb b'), '50.00%');
+  await t.site('cat', 'Senior');
+  await same(t, 'Senior');
   await t.close();
 });
 
@@ -135,47 +151,47 @@ test('What if: tied shooters share the official rank', async () => {
 test('chips: Class strongest first, X/U last; Division in site order', async () => {
   const t = await open('uspsa-80-6');
   assert.deepEqual(await t.texts('#cls .chip'), ['All Class', 'GM', 'M', 'A', 'B', 'C', 'D', 'U']);
-  const site = await t.page.evaluate(() => [...document.querySelector('#divisionLevel').options].slice(1).map((o) => o.text));
-  assert.deepEqual((await t.texts('#div .chip')).slice(1), site);
+  const site = await t.page.evaluate(() => [...document.querySelector('.rxa-division-select').options].slice(1).map((o) => o.text));
+  await t.click('#leave');
+  assert.deepEqual(await t.texts('#out .chip'), site);
   await t.close();
 });
 
-test('% slider filters table and panel; keyboard; nobody in range; Reset', async () => {
+test('% slider filters the panel; keyboard; nobody in range; Reset', async () => {
   const t = await open('uspsa-80-6', { me: 'keepme' });
   await (await t.locator('.th.hi')).focus();
   for (let i = 0; i < 3; i++) await t.page.keyboard.press('PageDown');
   await t.idle(200);
-  const pct = (await t.table()).map((r) => parseFloat(r.cells['%']));
+  const pct = (await t.panel()).map((x) => (x.pct === 'DQ' ? 0 : parseFloat(x.pct)));
   assert.ok(pct.length && pct.length < 80 && pct.every((p) => p <= 70.006), String(pct.slice(0, 3)));
+  assert.equal((await t.table()).length, 78, 'the list of the site stays whole');
   assert.equal(await t.text('.val'), '0% – 70%');
   assert.equal(await t.shadow((r) => r.querySelector('.th.hi').getAttribute('aria-valuenow')), '70');
-  // drag with the mouse to an empty range
-  const b = await (await t.locator('.trk')).boundingBox();
-  await t.page.mouse.move(b.x + b.width * 0.7, b.y + 12); await t.page.mouse.down(); await t.page.mouse.move(b.x + 1, b.y + 12, { steps: 4 }); await t.page.mouse.up(); await t.idle(100);
-  if (!(await t.table()).length) assert.match(await t.text('#body'), /Nobody in this % range/);
-  await t.click('#only'); await t.click('#div .chip:nth-of-type(3)'); await t.idle(100);
+  await (await t.locator('.th.lo')).focus();
+  for (let i = 0; i < 7; i++) await t.page.keyboard.press('PageUp');
+  await t.idle(200);
+  if (!(await t.panel()).length) assert.match(await t.text('#body'), /Nobody in this % range/);
   await t.click('#reset'); await t.idle(200);
-  assert.equal((await t.table()).length, 80);
+  await same(t, 'Reset');
   assert.equal(await t.text('.val'), 'All');
   assert.equal(await t.shadow((r) => r.querySelector('#me').value), 'keepme');
   assert.deepEqual(await t.texts('#picks .chip.on'), ['All Class']);
-  assert.match(await t.text('#only'), /^Division: All/);
   await t.close();
 });
 
 test('panel survives Division and Stage switches: same node, focus kept', async () => {
-  const t = await open('uspsa-80-6');
+  const t = await open('uspsa-80-6?resultsExperience=1');
   await t.page.evaluate(() => { window.__host = document.querySelector('#psplus'); });
   await t.click('#only'); await t.click('#div .chip:nth-of-type(3)'); await t.idle(100);
   assert.equal(await t.page.evaluate(() => window.__host === document.querySelector('#psplus') && document.querySelectorAll('#psplus').length === 1), true);
   assert.equal(await t.shadow((r) => !!r.activeElement && r.activeElement.id === 'only'), true);
-  await t.choose('#resultLevel', 2); await t.idle(100);
+  await t.site('level', 2);
   assert.match(await t.text('#scope'), /Stage winner/);
   await t.close();
 });
 
 test('panel hides while the site shows a single shooter', async () => {
-  const t = await open('uspsa-80-6');
+  const t = await open('uspsa-80-6?resultsExperience=1');
   await t.page.evaluate(() => { document.querySelector('#mainResultsDiv').style.display = 'none'; }); await t.idle(50);
   assert.equal(await t.page.evaluate(() => getComputedStyle(document.querySelector('#psplus')).display), 'none');
   await t.page.evaluate(() => { document.querySelector('#mainResultsDiv').style.display = ''; }); await t.idle(50);
@@ -183,14 +199,18 @@ test('panel hides while the site shows a single shooter', async () => {
   await t.close();
 });
 
-test('I am: highlight in table, fixed column and panel; no matter the word order', async () => {
-  const t = await open('uspsa-80-6');
-  const name = (await t.table())[60].label.replace(/^\d+-/, '');
-  await (await t.locator('#me')).fill(name.split(' ').reverse().join(' ')); await t.idle(300);
-  assert.ok(await t.page.evaluate(() => document.querySelectorAll('#mainResultsTable tr.psp-me').length) >= 1);
-  assert.ok(await t.page.evaluate(() => document.querySelectorAll('.DTFC_Cloned tbody tr.psp-me').length) >= 1);
-  assert.ok(await t.count('.row.me') >= 1, 'pinned below the top 40');
-  await t.close();
+test('I am: highlight in the list of the site and in the panel; no matter the word order', async () => {
+  for (const [, query] of VIEWS) {
+    const t = await open('uspsa-80-6' + query);
+    const { Name, id } = (await t.table())[60];
+    const lit = () => t.page.evaluate(() => [...document.querySelectorAll('#mainResultsTable tbody tr, #board tbody tr')].filter((x) => getComputedStyle(x.cells[0]).backgroundColor === 'rgba(250, 204, 21, 0.28)').map((x) => x.dataset.shooter || x.dataset.rxRowShooter));
+    assert.deepEqual(await lit(), []);
+    await (await t.locator('#me')).fill(Name.split(' ').reverse().join(' ')); await t.idle(300);
+    assert.ok((await lit()).includes(id));
+    assert.ok(await t.count('.row.me') >= 1, 'pinned below the top 40');
+    await (await t.locator('#me')).fill(''); await t.idle(300); assert.deepEqual(await lit(), []);
+    await t.close();
+  }
 });
 
 test('What if: a better score moves you up, clearing returns to the official rank', async () => {
@@ -206,20 +226,9 @@ test('What if: a better score moves you up, clearing returns to the official ran
   await t.close();
 });
 
-test('data bars and hidden empty columns in the site table follow the checkboxes', async () => {
-  const t = await open('uspsa-80-6');
-  const look = () => t.page.evaluate(() => { const c = document.querySelector('#mainResultsTable tbody tr').cells; return [getComputedStyle(c[1]).backgroundImage, getComputedStyle(c[4]).backgroundImage, [...c].some((x) => getComputedStyle(x).display === 'none')]; });
-  let [a, b, hid] = await look();
-  assert.match(a, /linear-gradient.*100%/); assert.match(b, /linear-gradient/); assert.equal(hid, true);
-  await t.click('#bars'); await t.click('#hide'); await t.idle(100);
-  [a, b, hid] = await look();
-  assert.deepEqual([a, b, hid], ['none', 'none', false]);
-  await t.close();
-});
-
 test('Personal trend: cost of mistakes and place after each Stage; last place = official', async () => {
   const t = await open('uspsa-80-6', { tab: 'trend' });
-  await t.choose('#divisionLevel', 1); await t.idle(100);
+  await t.site('div', 1);
   const ids = await t.shadow((r) => [...r.querySelector('#who').options].map((o) => [o.value, parseInt(o.textContent, 10)]));
   for (const [id, rank] of ids.filter(([, r]) => r).slice(0, 12)) {
     await (await t.locator('#who')).selectOption(id);
@@ -239,22 +248,6 @@ test('names with HTML are shown as text', async () => {
   await t.close();
 });
 
-test('fallback: without page data the table features still work', async () => {
-  const t = await h.open('/results/all/uspsa-40-5');
-  await t.idle(500);
-  await t.page.evaluate(() => { window.results = undefined; });
-  await t.page.addScriptTag({ path: script });
-  await t.panelReady();
-  assert.equal(await t.count('.row'), 40);
-  assert.match(await t.text('.row .pb b'), /^100\.00%$/);
-  assert.match(await t.text('.row .hs'), /A\d+/);
-  await (await t.locator('.th.hi')).focus(); await t.page.keyboard.press('PageDown'); await t.idle(200);
-  assert.ok((await t.table()).every((r) => parseFloat(r.cells['%']) <= 90.006));
-  await t.click('#tab-heat'); assert.match(await t.text('#body'), /not available/);
-  assert.deepEqual(t.errors, []);
-  await t.close();
-});
-
 test('phone width: nothing overflows the panel', async () => {
   const t = await open('uspsa-80-6', {}, { viewport: { width: 390, height: 800 } });
   for (const tab of ['rank', 'heat', 'trend', 'whatif']) {
@@ -268,15 +261,15 @@ test('phone width: nothing overflows the panel', async () => {
 
 test('Time or points: "Ahead by" equals the site, the five right above, hidden for Steel', async () => {
   const t = await open('uspsa-80-6', { tab: 'trend' });
-  await t.choose('#divisionLevel', 1); await t.idle(100);
+  await t.site('div', 1);
   const id = await t.shadow((r) => r.querySelector('#who').options[9].value);
   await (await t.locator('#who')).selectOption(id);
   const site = await t.table(); const me = site.find((r) => r.id === id);
   const rows = await t.shadow((r) => [...r.querySelectorAll('#gap tbody tr')].map((x) => [...x.cells].map((c) => c.textContent)));
   assert.equal(rows.length, 5);
   rows.forEach(([rank, name, gap, time, hits]) => {
-    const n = (v) => parseFloat(v.replace('−', '-')); const s = site.find((r) => r.label === `${rank}-${name}`);
-    assert.ok(Math.abs(n(gap) - (s.cells.Pts - me.cells.Pts)) < 0.06, `${gap} ${s.cells.Pts} ${me.cells.Pts}`);
+    const n = (v) => parseFloat(v.replace('−', '-')); const s = site.find((r) => r.Rank === rank && r.Name === name);
+    assert.ok(Math.abs(n(gap) - (s.Pts - me.Pts)) < 0.06, `${gap} ${s.Pts} ${me.Pts}`);
     assert.ok(Math.abs(n(time) + n(hits) - n(gap)) < 0.26);
   });
   assert.match(await t.text('#gap .say'), /^Time or points\? The 5 above lead by [\d.]+ match pts on average: time [+−]?[\d.]+, hits [+−]?[\d.]+\. \d of 5 were faster, \d of 5 had better hits\.$/);
@@ -292,12 +285,10 @@ test('Time or points: "Ahead by" equals the site, the five right above, hidden f
 });
 
 test('Time or points: a Stage without times keeps the table; a missed Stage gives a reason', async () => {
-  const t = await h.open('/results/all/uspsa-80-6', { storage: { tab: 'trend' } });
-  const missed = await t.page.evaluate(() => {
-    results[3].forEach((r) => { r.details.Time = '0.00'; r.details.HF = '0.0000'; });
-    return matchDef.match_shooters.find((s) => !s.sh_dq && !s.sh_del && !results[2].some((r) => r.shooterId === s.sh_uid)).sh_uid;
-  });
-  await t.page.addScriptTag({ path: script }); await t.panelReady();
+  const m = getMatch('uspsa-80-6');
+  const missed = m.matchDef.match_shooters.find((s) => !s.sh_dq && !s.sh_del && !m.results[2].some((x) => x.shooterId === s.sh_uid)).sh_uid;
+  const t = await h.open('/results/all/uspsa-80-6', { script, storage: { tab: 'trend' }, patch: (c) => c.results[3].forEach((x) => { x.details.Time = '0.00'; x.details.HF = '0.0000'; }) });
+  await t.panelReady();
   await (await t.locator('#who')).selectOption({ index: 20 });
   assert.equal(await t.count('#gap tbody tr'), 5);
   assert.match(await t.text('#gap .note'), /No times on S4: that gap counts as hits\.$/);

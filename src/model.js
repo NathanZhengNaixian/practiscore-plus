@@ -36,6 +36,7 @@ function buildModel(matchDef, scores, results) {
         pf: String(s.sh_pf || '').toUpperCase(),
         squad: s.sh_sqd == null ? '' : String(s.sh_sqd),
         dq: !!s.sh_dq,
+        deleted: !!s.sh_del,
       });
     });
 

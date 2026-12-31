@@ -33,7 +33,7 @@ function wrap(s, force) {
   return `(function () {
   if (${s.noframes} && window.top !== window.self) return;
   var qs = new URLSearchParams(location.search); // the fixture switches below do not exist on the real site
-  ['sport', 'tooltip', 'reload', 'as'].forEach(function (k) { qs.delete(k); });
+  ['sport', 'old', 'reload', 'as'].forEach(function (k) { qs.delete(k); });
   var PATH = location.pathname + (String(qs) ? '?' + qs : '');
   if (!${!!force} && ${JSON.stringify(globs)}.length && !${JSON.stringify(globs)}.some(function (g) { return new RegExp(g).test(PATH); })) return;
   var go = function () { setTimeout(function () { window.__usStart = performance.now(); (function (unsafeWindow, GM_info) {
@@ -55,7 +55,8 @@ async function launch(opt = {}) {
     browser = await chromium.launch({ ...options, channel: 'msedge' }).catch(() => chromium.launch({ ...options, channel: 'chrome' })).catch(() => { throw e; });
   }
 
-  /* open(path, { script, force, storage:{me:'x'}, viewport, init, context })
+  /* open(path, { script, force, storage:{me:'x'}, viewport, init, context, patch: (config) => {} })
+   * patch changes the data inside a results page before anybody reads it.
    * storage: localStorage values, written as psplus_<key> = JSON before the page loads (only when not set yet). */
   async function open(p, o = {}) {
     const ctx = o.context || await browser.newContext({ viewport: o.viewport || { width: 1280, height: 900 } });
@@ -71,6 +72,17 @@ async function launch(opt = {}) {
     page.on('request', (r) => { if (r.resourceType() === 'document' && r.frame() !== page.mainFrame()) frames.push(r.url()); });
     if (o.storage) await page.addInitScript((kv) => { try { Object.keys(kv).forEach((k) => { if (localStorage.getItem('psplus_' + k) === null) localStorage.setItem('psplus_' + k, JSON.stringify(kv[k])); }); } catch (e) { /* ignore */ } }, o.storage);
     if (o.init) await page.addInitScript(o.init);
+    if (o.patch) {
+      await page.route((u) => u.pathname.startsWith('/results/'), async (r) => {
+        const response = await r.fetch();
+        const body = (await response.text()).replace(/(<script id="results-runtime-config"[^>]*>)([\s\S]*?)(<\/script>)/, (_, a, text, z) => {
+          const config = JSON.parse(text);
+          o.patch(config);
+          return a + JSON.stringify(config).replace(/</g, '\\u003c') + z;
+        });
+        return r.fulfill({ response, body });
+      });
+    }
     if (o.script) await page.addInitScript({ content: wrap(readScript(o.script), o.force) });
     await page.goto(server.url + p, { waitUntil: 'load' });
     return tab(page, ctx, { errors, logs, frames, blocked });
@@ -95,8 +107,25 @@ async function launch(opt = {}) {
       locator: async (sel) => page.locator(`${await host()} ${sel}`),
       // Uses the site's own select, by option index or by option text
       choose: (sel, v) => page.evaluate(([s, x]) => { const e = document.querySelector(s); const i = typeof x === 'number' ? x : [...e.options].findIndex((op) => op.text === x); if (i < 0) throw new Error('no option ' + x + ' in ' + s); e.selectedIndex = i; e.dispatchEvent(new Event('change', { bubbles: true })); }, [sel, v]),
-      // The site table as the user sees it: [{ id, label, cells:{header:text} }]
-      table: () => page.evaluate(() => { const tb = document.querySelector('#mainResultsTable'); if (!tb) return null; const H = [...tb.tHead.rows[0].cells].map((c) => c.textContent.trim()); return [...tb.tBodies[0].rows].filter((r) => r.cells.length === H.length).map((r) => { const o = {}; H.forEach((h, i) => { if (!(h in o)) o[h] = r.cells[i].textContent.trim(); }); const a = r.querySelector('a.shooterLink'); return { id: a && a.getAttribute('shooterId'), label: a && a.textContent, cells: o }; }); }),
+      // Picks in the site's own list, in the new or the classic view: site('div', 'PCC'), site('level', 2); 0 = everything
+      site: async (what, v) => {
+        await page.evaluate(([k, x]) => {
+          const e = document.querySelector({ level: '.rxa-board-stage-select, #resultLevel', div: '.rxa-division-select, #divisionLevel', cls: '.rxa-class-input, #classLevel', cat: '.rxa-category-input, #categoryLevel' }[k]);
+          const i = typeof x === 'number' ? x : [...e.options].findIndex((op) => op.text === x);
+          if (i < 0) throw new Error('no option ' + x);
+          e.selectedIndex = i;
+          e.dispatchEvent(new Event('change', { bubbles: true }));
+        }, [what, v]);
+        await page.waitForTimeout(60);
+      },
+      // The list of the site as the user sees it: [{ id, Rank, Name, '%', Pts, Div, Class, Cats }]
+      table: () => page.evaluate(() => { const tb = document.querySelector('#mainResultsTable, #board'); if (!tb) return null; const H = [...tb.tHead.rows[0].cells].map((c) => c.textContent); return [...tb.tBodies[0].rows].map((r) => Object.assign({ id: r.dataset.shooter || r.dataset.rxRowShooter }, Object.fromEntries(H.map((h, i) => [h, r.cells[i].textContent])))); }),
+      // Everybody in Rank + hits: [{ rank, name, pct, group }]
+      panel: async () => {
+        if (!await t.count('.row')) return [];
+        if (/^Show all/.test(await t.text('#more') || '')) await t.click('#more');
+        return t.shadow((r) => [...r.querySelectorAll('.row')].map((x) => ({ rank: x.querySelector('.r').textContent, name: x.querySelector('.nn').textContent, pct: x.querySelector('.pb b').textContent, group: x.querySelector('.n small').textContent })));
+      },
       idle: (ms = 400) => page.waitForTimeout(ms), // longer than the 250 ms debounce in 0.3.6
       shot: (file) => page.screenshot({ path: file, fullPage: false }),
       close: () => (ctx ? ctx.close() : page.close()),

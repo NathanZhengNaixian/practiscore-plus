@@ -2,6 +2,21 @@
 
 Versions follow the Greasy Fork release history. Every version goes up by one small step (0.4.4 → 0.4.5), also for new features.
 
+## 0.4.7 – Works with the new PractiScore (2026-12-31)
+
+PractiScore got a new design in December 2026. The panel was missing on results pages, and the squadding page showed names of shooters as squads. This version works with the new pages.
+
+**Results pages**
+
+- Works in the new view and in `Classic view`. Division, Class and Stage stay the same in the panel and in the site's own list, whichever of the two you use.
+- In the new view the panel uses the site's own Division buttons (on phones its list), and has its own list to pick a Stage. It shows on the `Leaderboard` tab.
+- Changed: `Leave out` now works in the panel only. The site's own list below always shows everybody with the official numbers.
+- Removed: data bars and `Hide empty cols`. The site's new table does not need them.
+
+**Squadding, registration and Dashboard**
+
+- Division | Class tags, squad mix, suggestions, friends, open-slot watch, squad times and the calendar button work again. Squads you were watching are kept.
+
 ## 0.4.6 – Leave out Divisions (2026-12-27)
 
 **Results pages**

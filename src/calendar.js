@@ -3,8 +3,8 @@ const DAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 
 const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
 
 // "Match starts: Saturday, January 02, 2027 @ 8:30 AM" -> Date (local time)
-function matchTime(text, label) {
-  const m = String(text).match(new RegExp(`${label}:\\s*\\w+,\\s*(\\w+)\\s+(\\d{1,2}),\\s*(\\d{4})(?:\\s*@\\s*(\\d{1,2}):(\\d{2})\\s*([AP])M)?`, 'i'));
+function matchTime(text) {
+  const m = String(text).match(/\w+,\s*(\w+)\s+(\d{1,2}),\s*(\d{4})(?:\s*@\s*(\d{1,2}):(\d{2})\s*([AP])M)?/i);
   const month = m ? MONTHS.indexOf(m[1].toLowerCase()) : -1;
   if (month === -1) return null;
   const hour = m[4] ? (Number(m[4]) % 12) + (m[6].toUpperCase() === 'P' ? 12 : 0) : 0;

@@ -7,15 +7,15 @@
 function dashboardModule() {
   const account = document.title.match(/^\s*([^|]+?)\s*\|\s*Dashboard\s*\|\s*PractiScore\s*$/i); // "Ann Example | Dashboard | PractiScore"
   if (account && store.get(ACCOUNT, '') !== account[1]) store.set(ACCOUNT, account[1]);
-  const panelOf = (title) => [...document.querySelectorAll('.panel')]
-    .find((p) => { const h = p.querySelector('.panel-heading'); return h && title.test(h.textContent) && p.querySelector('table'); });
+  const panelOf = (title) => [...document.querySelectorAll('.card')]
+    .find((p) => { const h = p.querySelector('.card-header h2'); return h && title.test(h.textContent) && p.querySelector('table'); });
 
   const style = document.createElement('style');
   style.textContent = '.psp-ev-tag,.psp-ev-squad,.psp-ev-cal{position:relative}.psp-ev-tag{display:inline-block;margin-left:8px;padding:0 6px;border-radius:3px;font:600 11px/18px -apple-system,"Segoe UI",Roboto,sans-serif;color:#fff;vertical-align:1px;white-space:nowrap}' +
     '.psp-ev-tag .c{margin-left:5px;padding-left:5px;border-left:1px solid rgba(255,255,255,.5)}' +
-    '.psp-ev-squad{margin-left:8px;font-size:12px;color:#4b5563;white-space:nowrap}' +
-    '.psp-ev-cal{margin-left:8px;font-size:12px;font-weight:600;color:#15803d}.psp-ev-msg:not(:empty){margin:8px;font-size:12px;color:#4b5563}' +
-    '.psp-ev-res{position:relative;display:inline-grid;grid-template-columns:auto auto;gap:3px 8px;margin-left:8px;vertical-align:middle;align-items:center;font-size:12px;color:#4b5563;white-space:nowrap;font-variant-numeric:tabular-nums}' +
+    '.psp-ev-squad{margin-left:8px;font-size:12px;color:var(--bs-secondary-color,#4b5563);white-space:nowrap}' +
+    '.psp-ev-cal{margin-left:8px;font-size:12px;font-weight:600;color:var(--bs-success-text-emphasis,#15803d)}.psp-ev-msg:not(:empty){margin:8px;font-size:12px;color:var(--bs-secondary-color,#4b5563)}' +
+    '.psp-ev-res{position:relative;display:inline-grid;grid-template-columns:auto auto;gap:3px 8px;margin-left:8px;vertical-align:middle;align-items:center;font-size:12px;color:var(--bs-secondary-color,#4b5563);white-space:nowrap;font-variant-numeric:tabular-nums}' +
     '.psp-ev-res .psp-ev-tag{margin-left:0;justify-self:start}';
   document.head.appendChild(style);
 
@@ -54,13 +54,11 @@ function upcomingEvents(panel) {
       const dd = dt && dt.nextElementSibling;
       return dd && dd.localName === 'dd' ? squash(dd.textContent) : '';
     };
-    const choice = doc.querySelector('label.radio input[name="squad"]');
-    const own = doc.querySelector('.alert-success > label.radio');
-    if (own) own.querySelectorAll('.help-block, .saved, .squadList').forEach((n) => n.remove());
-    const text = squash(doc.body.textContent);
-    const place = (text.match(/\bLocation:(.{0,160}?)Match starts:/i) || [])[1];
+    const choice = doc.querySelector('.alert > label input[name="squad"]');
+    const radio = doc.querySelector('.alert-success > label input[name="squad"]'); // the squad you are in is green
+    const own = radio && radio.closest('label').querySelector('.fw-semibold');
     return { div: field('division'), cls: field('class'), squad: own ? squadText(squash(own.textContent)) : choice ? 'No squad yet' : '',
-      starts: matchTime(text, 'Match starts'), ends: matchTime(text, 'Match ends'), place: squash(place) };
+      starts: matchTime(field('match starts')), ends: matchTime(field('match ends')), place: field('location') };
   }
 
   const shown = []; // [link, tag, squad text, calendar mark]
@@ -124,8 +122,8 @@ function upcomingEvents(panel) {
 
     const button = document.createElement('button');
     button.type = 'button';
-    button.className = 'btn btn-default btn-xs pull-right psp-ev-ics';
-    (panel.querySelector('.panel-heading h4') || panel.querySelector('.panel-heading')).append(button);
+    button.className = 'btn btn-sm btn-light border float-end psp-ev-ics';
+    panel.querySelector('.card-header').prepend(button);
     const line = document.createElement('div');
     line.className = 'psp-ev-msg notranslate';
     line.setAttribute('role', 'status');
@@ -159,7 +157,7 @@ function upcomingEvents(panel) {
         const el = document.createElement(typeof act === 'string' ? 'a' : 'button');
         el.textContent = label;
         if (typeof act === 'string') Object.assign(el, { href: act, target: '_blank', rel: 'noopener noreferrer' });
-        else { el.type = 'button'; el.className = 'btn btn-default btn-xs'; el.addEventListener('click', act); }
+        else { el.type = 'button'; el.className = 'btn btn-sm btn-light border py-0'; el.addEventListener('click', act); }
         return [' ', el];
       }));
     }
@@ -248,7 +246,7 @@ function recentEvents(panel) {
       <p class="note">Open a match once and your own result is saved here. It stays in this browser and is never sent anywhere. % is against the Division winner of that day.</p>
       <input type="file" id="file" accept=".json,application/json" hidden></div></details>`;
   const $ = (id) => ui.getElementById(id);
-  (panel.querySelector('.panel-body') || panel).append(host);
+  (panel.querySelector('.card-body') || panel).append(host);
 
   function chart(list) { // Division % over time, one line per Division
     const lines = new Map();

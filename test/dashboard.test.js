@@ -12,7 +12,7 @@ after(() => h.close());
 test('every upcoming event shows its Division, Class and squad', async () => {
   const t = await h.open('/dashboard', { script });
   await t.idle(600);
-  const got = await t.page.evaluate(() => [...document.querySelectorAll('.panel')].map((p) => [...p.querySelectorAll('td:first-child')].map((td) => { const g = td.querySelector('.psp-ev-tag'); const q = td.querySelector('.psp-ev-squad'); return g ? [g.textContent, q && q.firstChild.data, g.style.background] : null; })));
+  const got = await t.page.evaluate(() => [...document.querySelectorAll('.card')].map((p) => [...p.querySelectorAll('td:first-child')].map((td) => { const g = td.querySelector('.psp-ev-tag'); const q = td.querySelector('.psp-ev-squad'); return g ? [g.textContent, q && q.firstChild.data, g.style.background] : null; })));
   assert.deepEqual(got[0].map((x) => x && x[0]), ['ProductionB', 'Limited OpticsU', 'Production', '<img src=x onerror=window.__xss=1>A', null, null]);
   assert.deepEqual(got[0].slice(0, 4).map((x) => x[1]), ['Sunday 11:30 · Squad 11', 'Sunday 1:00 · Squad 12', 'Squad 3 - Start Stage 5', 'No squad yet']);
   assert.equal(got[0][0][2], got[0][2][2]);
@@ -22,7 +22,7 @@ test('every upcoming event shows its Division, Class and squad', async () => {
   assert.equal(await t.page.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }).includes('Production')), false, 'nothing is stored');
   const columns = () => t.page.evaluate(() => ['.psp-ev-tag', '.psp-ev-squad', '.psp-ev-cal'].map((q) => new Set([...document.querySelectorAll(q)].map((e) => Math.round(e.getBoundingClientRect().left))).size));
   assert.deepEqual(await columns(), [1, 1, 0], 'tags and squads line up');
-  const widths = () => t.page.evaluate(() => [...document.querySelectorAll('.panel tr')[1].cells].map((c) => Math.round(c.getBoundingClientRect().width)));
+  const widths = () => t.page.evaluate(() => [...document.querySelectorAll('.card tr')[1].cells].map((c) => Math.round(c.getBoundingClientRect().width)));
   const now = await widths();
   await t.page.evaluate(() => document.querySelectorAll('.psp-ev-tag, .psp-ev-squad').forEach((e) => { e.dataset.left = e.style.left; e.style.left = ''; }));
   assert.deepEqual(await widths(), now, 'the site columns keep their width');
