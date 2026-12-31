@@ -54,7 +54,8 @@ function resultsPage(spec) {
   });
 }
 
-const page = (title, body) => `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(title)}</title><link rel="stylesheet" href="/lib/site.css"></head><body><nav class="navbar">Local test page</nav><div class="container-fluid">${body}</div></body></html>`;
+const GEAR = '<div id="pageSettings"><div class="card-body"><select id="themeColorSelect"><option>Theme Color...</option></select></div></div>'; // the site's own settings, on every page
+const page = (title, body) => `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(title)}</title><link rel="stylesheet" href="/lib/site.css"></head><body><nav class="navbar">Local test page${GEAR}</nav><div class="container-fluid">${body}</div></body></html>`;
 const getSquads = (sport) => memo('s:' + sport, () => makeSquadding({ sport }));
 
 function oldSquaddingPage(sport, q) { // the page before December 2026, for the comparison with version 0.3.6 only
@@ -146,7 +147,7 @@ function start(port = 0) {
       if (/^\/dashboard(\/home)?$/.test(p)) {
         const row = (k) => `<tr><td><a href="/dash-match/shooter/${k} "> ${k === 'c' ? 'A Much Longer Demo Match Name' : 'Demo Match'}</a></td><td>Match</td><td>2027-01-02</td></tr>`;
         const panel = (h, ks) => `<div class="card ps-card"><div class="card-header"><h2 class="h4 d-inline-block">${h}</h2></div><div class="card-body"><div class="table-responsive"><table class="table table-striped"><thead><tr><th>Event Name</th><th>Type</th><th>Date</th></tr></thead><tbody>${ks.map(row).join('')}</tbody></table></div></div></div>`;
-        return html(`<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(u.searchParams.get('as') || 'Ann Example')} | Dashboard | PractiScore</title><style>${SITE_CSS}@media(max-width:767px){.table-responsive{overflow-x:auto}.table-responsive td,.table-responsive th{white-space:nowrap}}</style>` + panel('Upcoming Events', ['a', 'b', 'c', 'x', 'none', 'broken']) + `<div class="card ps-card"><div class="card-header"><h2 class="h4">Recent Events</h2><a class="btn" href="/associate/step2">View All (24)</a></div><div class="card-body"><table id="matchesTable" class="table table-striped"><thead><tr><th>Name</th><th>Date</th></tr></thead><tbody>${[0, 1, 2].map((n) => `<tr><td><a href="/results/new/00000000-0000-4000-8000-00000000000${n}">Recent Match ${n}</a></td><td>2026-12-0${n + 1}</td></tr>`).join('')}</tbody></table></div></div>`);
+        return html(`<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(u.searchParams.get('as') || 'Ann Example')} | Dashboard | PractiScore</title><style>${SITE_CSS}@media(max-width:767px){.table-responsive{overflow-x:auto}.table-responsive td,.table-responsive th{white-space:nowrap}}</style>${GEAR}` + panel('Upcoming Events', ['a', 'b', 'c', 'x', 'none', 'broken']) + `<div class="card ps-card"><div class="card-header"><h2 class="h4">Recent Events</h2><a class="btn" href="/associate/step2">View All (24)</a></div><div class="card-body"><table id="matchesTable" class="table table-striped"><thead><tr><th>Name</th><th>Date</th></tr></thead><tbody>${[0, 1, 2].map((n) => `<tr><td><a href="/results/new/00000000-0000-4000-8000-00000000000${n}">Recent Match ${n}</a></td><td>2026-12-0${n + 1}</td></tr>`).join('')}</tbody></table></div></div>`);
       }
       if (/^\/demo-match\/squadding\/?$/.test(p)) return html(squaddingPage(sport, u.searchParams));
       if (/^\/demo-match\/shooter\/[^/]+\/?$/.test(p)) return html(registerPage(sport, u.searchParams));

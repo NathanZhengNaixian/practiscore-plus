@@ -2,6 +2,13 @@
 
 Versions follow the Greasy Fork release history. Every version goes up by one small step (0.4.4 → 0.4.5), also for new features.
 
+## 0.4.8 – No ads (2026-12-31)
+
+- New: ads are hidden on every page of PractiScore: the sponsor banner and background, the `Community Feed` with shop offers, the `Trusted Gun Exchange` listings and the ad boxes at the side.
+- A switch `Hide ads` in the gear menu at the top of the page turns this off and on. It works at once, on all pages.
+- On the Dashboard, `Recent Events` uses the space that is left.
+- The script now runs on all pages of practiscore.com for this. Everywhere else than on results, squadding, registration and Dashboard pages it only hides ads.
+
 ## 0.4.7 – Works with the new PractiScore (2026-12-31)
 
 PractiScore got a new design in December 2026. The panel was missing on results pages, and the squadding page showed names of shooters as squads. This version works with the new pages.

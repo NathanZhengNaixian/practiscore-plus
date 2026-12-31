@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
 
-const MODULES = ['core', 'model', 'history', 'calendar', 'card', 'results-css', 'results', 'squad', 'dashboard', 'main'];
+const MODULES = ['core', 'model', 'history', 'calendar', 'card', 'results-css', 'results', 'squad', 'dashboard', 'ads', 'main'];
 const read = (f) => fs.readFileSync(path.join(__dirname, f), 'utf8').replace(/\r\n/g, '\n');
 const { version } = JSON.parse(read('package.json'));
 const out = path.join(__dirname, 'practiscore-plus.user.js');

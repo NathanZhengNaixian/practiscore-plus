@@ -23,7 +23,8 @@ The owner writes Chinese. Answer in Chinese, in short sentences, with technical 
 | `src/results.js`, `results-css.js` | results pages |
 | `src/squad.js` | squadding page and the private registration page |
 | `src/dashboard.js` | Dashboard: Division and squad tags, calendar button, saved results |
-| `src/main.js` | picks the module by URL; must stay last in the build |
+| `src/ads.js` | hides the ads on every page, only with CSS, and adds the switch to the site's gear menu (not in the app, which has its own `adblock.js`) |
+| `src/main.js` | starts at document-start for the ads, picks the module by URL when the page is ready; must stay last in the build |
 | `docs/SITE.md` | how practiscore.com works, data shapes, scoring interface. READ THIS before touching scoring or selectors |
 | `test/` | `fixtures.js` (invented people), `server.js` (fake site), `harness.js` (runs the script like Tampermonkey) |
 

@@ -15,6 +15,10 @@ You can also install `practiscore-plus.user.js` from this repository by opening 
 
 ## Features
 
+### Every page
+
+- **No ads**: the sponsor banner and background, shop offers and gun listings are hidden. The switch `Hide ads` in the site's gear menu turns this off.
+
 ### Results pages
 
 Works in the new view of the site (on its `Leaderboard` tab) and in its classic view.

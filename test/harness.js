@@ -25,7 +25,7 @@ function readScript(file) {
   const all = (k) => [...head.matchAll(new RegExp('^// @' + k + '\\b[ \\t]*(.*)$', 'gm'))].map((m) => m[1].trim());
   return { file, code, name: all('name')[0] || path.basename(file), version: all('version')[0] || '', matches: all('match'), noframes: all('noframes').length > 0, grant: all('grant'), runAt: all('run-at')[0] || 'document-idle' };
 }
-// Tampermonkey, @grant none, document-idle: the code runs inside a function in the page's own global scope, after DOMContentLoaded.
+// Tampermonkey, @grant none: the code runs inside a function in the page's own global scope, at document-start or after DOMContentLoaded.
 // Only the path part of @match is checked, because the test host is 127.0.0.1.
 function wrap(s, force) {
   const globs = s.matches.map((m) => m.replace(/^[^:]+:\/\/[^/]+/, '')).map((g) => '^' + g.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') + '$');
@@ -39,6 +39,9 @@ function wrap(s, force) {
   var go = function () { setTimeout(function () { window.__usStart = performance.now(); (function (unsafeWindow, GM_info) {
 ${s.code}
 }).call(window, window, ${JSON.stringify(info)}); window.__usSyncMs = performance.now() - window.__usStart; }, 0); };
+  if (${s.runAt === 'document-start'}) { window.__usStart = performance.now(); (function (unsafeWindow, GM_info) {
+${s.code}
+}).call(window, window, ${JSON.stringify(info)}); return; }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', go); else go();
 })();
 //# sourceURL=userscript.js`;

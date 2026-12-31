@@ -2,17 +2,11 @@
 // @name         PractiScore Plus
 // @namespace    https://github.com/naixian/ps-plus
 // @license      GPL-3.0-or-later
-// @version      0.4.7
-// @description  Makes PractiScore result and squadding pages easier to read. Results: match type detection, Division and Class chips, % range slider, rank chart, instant Stage heat map, personal trend, what your mistakes cost and What if. Squadding and registration: Division and Class of every shooter, squad suggestions, friends, open-slot watch. Dashboard: your Division, squad, results and calendar. No third-party requests.
-// @match        https://practiscore.com/results/*
-// @match        https://www.practiscore.com/results/*
-// @match        https://practiscore.com/*/squadding
-// @match        https://www.practiscore.com/*/squadding
-// @match        https://practiscore.com/*/shooter/*
-// @match        https://www.practiscore.com/*/shooter/*
-// @match        https://practiscore.com/dashboard*
-// @match        https://www.practiscore.com/dashboard*
-// @run-at       document-idle
+// @version      0.4.8
+// @description  Makes PractiScore result and squadding pages easier to read. Results: match type detection, Division and Class chips, % range slider, rank chart, instant Stage heat map, personal trend, what your mistakes cost and What if. Squadding and registration: Division and Class of every shooter, squad suggestions, friends, open-slot watch. Dashboard: your Division, squad, results and calendar. Hides the ads (with a switch). No third-party requests.
+// @match        https://practiscore.com/*
+// @match        https://www.practiscore.com/*
+// @run-at       document-start
 // @noframes
 // @grant        none
 // @downloadURL https://update.greasyfork.org/scripts/598787/PractiScore%20Plus.user.js
@@ -2997,12 +2991,63 @@ function recentEvents(panel) {
   draw();
 }
 
+// ---------- Ads: hidden on every page of the site ----------
+// Only with CSS: nothing is removed from the page. One rule per ad, so an old browser without :has() only skips that rule.
+const ADS_CSS = `
+  .ps-sponsor-ad-slot{display:none!important}
+  div:has(> div > .text-center > a > img[src*="//practiscore-sponsors."]){display:none!important}
+  [style*="//practiscore-sponsors."]{background-image:none!important}
+  #trusted-gun-exchange-container,[id^="div-gpt-ad"]{display:none!important}
+  iframe[src*="//pewcentric.com/"],iframe[src*="trustedgunexchange.com/"]{display:none!important}
+  /* "Community Feed" on the Dashboard holds nothing but shop offers */
+  [class*="col-"]:has(> .card iframe[src*="//pewcentric.com/"]){display:none!important}
+  .row:has(> [class*="col-"] > .card iframe[src*="//pewcentric.com/"]) > [class*="col-"]:has(> .card #matchesTable){flex:0 0 100%;width:100%}
+`;
+
+// Returns a function that puts the switch into the site's own settings (gear menu, on every page), once the page is ready.
+function hideAds() {
+  const style = document.createElement('style');
+  style.id = 'psp-ads-css';
+  style.textContent = ADS_CSS;
+  const wanted = () => store.get('hideAds', true) !== false;
+  const apply = () => { style.media = wanted() ? 'all' : 'not all'; };
+  apply();
+  // As early as possible, so no ad flashes by. At document-start there may be no <html> element yet.
+  const add = () => {
+    if (!document.documentElement) return false;
+    document.documentElement.append(style);
+    return true;
+  };
+  if (!add()) new MutationObserver((_, o) => { if (add()) o.disconnect(); }).observe(document, { childList: true });
+
+  return () => {
+    const menu = document.querySelector('#pageSettings .card-body');
+    if (!menu) return;
+    const row = document.createElement('div');
+    row.className = 'form-check form-switch mb-0 notranslate';
+    row.innerHTML = '<input class="form-check-input" type="checkbox" role="switch" id="psp-ads"><label class="form-check-label" for="psp-ads">Hide ads <small class="text-body-secondary">PractiScore Plus</small></label>';
+    const box = row.firstChild;
+    box.checked = wanted();
+    box.addEventListener('change', () => { store.set('hideAds', box.checked); apply(); });
+    window.addEventListener('storage', (e) => { if (e.key === 'psplus_hideAds') { box.checked = wanted(); apply(); } }); // changed in another tab
+    menu.append(row);
+  };
+}
+
+
 // ---------- Entry: one script, one module per kind of page ----------
 if (window.top === window.self && !window.__psPlus) {
   window.__psPlus = true;
-  if (/^\/results\//i.test(location.pathname)) resultsModule();
-  else if (/^\/dashboard(\/home)?\/?$/i.test(location.pathname)) dashboardModule();
-  else if (/^\/[^/]+\/(squadding|shooter\/[^/]+)\/?$/i.test(location.pathname)) squadModule();
+  const addSwitch = window.psPlusNative ? null : hideAds(); // the Android app hides the ads itself
+  const start = () => {
+    if (addSwitch) addSwitch();
+    if (/^\/results\//i.test(location.pathname)) resultsModule();
+    else if (/^\/dashboard(\/home)?\/?$/i.test(location.pathname)) dashboardModule();
+    else if (/^\/[^/]+\/(squadding|shooter\/[^/]+)\/?$/i.test(location.pathname)) squadModule();
+  };
+  // The script runs at document-start because of the ads. Everything else waits for the page and the site's own handlers.
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => setTimeout(start), { once: true });
+  else start();
 }
 
 })();
